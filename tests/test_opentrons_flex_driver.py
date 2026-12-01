@@ -11,6 +11,7 @@ from typing import Iterator, Tuple
 
 import pytest
 
+from cheshire_drivers.labware_seed import PlateSeedEntry, WellSeedEntry
 from cheshire_drivers.homing_models import HomeRequest
 from cheshire_drivers.liquid_handler_models import (
     AddDeckLabwareRequest,
@@ -515,6 +516,23 @@ class TestLifecycle:
 
 
 class TestDeckLabware:
+    @pytest.mark.asyncio
+    async def test_a_plate_described_by_its_geometry_is_refused_because_a_flex_loads_labware_by_name(self) -> None:
+        driver, _ = await _configured()
+        described = PlateSeedEntry(
+            labware_type="our_1_well", display_name="Our plate", num_rows=1, num_cols=1,
+            size_x=127.76, size_y=85.48, size_z=20.0,
+            wells=[WellSeedEntry(
+                identifier="A1", row=0, col=0, position_x=10.0, position_y=10.0, position_z=2.0,
+                size_x=100.0, size_y=60.0, size_z=15.0, max_volume=50000.0, bottom_type="flat",
+            )],
+        )
+
+        with pytest.raises(ValueError, match="'our_1_well'.*Opentrons"):
+            await driver.add_deck_labware(
+                AddDeckLabwareRequest(name="plate_1", catalog_ref="our_1_well", at="C1-slot", definition=described)
+            )
+
     @pytest.mark.asyncio
     async def test_add_places_labware_in_the_named_slot_and_seeds_it(self) -> None:
         driver, _ = await _configured()

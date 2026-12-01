@@ -158,6 +158,11 @@ def _stamp_ot_load_name(resource: PLRResource, catalog_ref: str) -> None:
 
 def _create_resource(config: DeckResourceConfig) -> PLRResource:
     """Build the PLR resource a catalog ref names, stamped with its Opentrons load name."""
+    if config.definition is not None:
+        raise ValueError(
+            f"Labware {config.catalog_ref!r} has no PyLabRobot definition. A Flex loads labware by its Opentrons "
+            f"name, so it cannot take a labware described only by its geometry."
+        )
     resource = create_catalog_resource(config.catalog_ref, config.name)
     _stamp_ot_load_name(resource, config.catalog_ref)
     return resource
@@ -1627,7 +1632,8 @@ class FlexLiquidHandlerDriver(
         flex = self._require_deck("add_deck_labware")
         slot_key = _require_slot(request.at, "add_deck_labware.at")
         config = DeckResourceConfig(
-            name=request.name, catalog_ref=request.catalog_ref, parent_id=slot_key, site_index=0
+            name=request.name, catalog_ref=request.catalog_ref, parent_id=slot_key, site_index=0,
+            definition=request.definition,
         )
         resource = _create_resource(config)
         self._place(resource, config)

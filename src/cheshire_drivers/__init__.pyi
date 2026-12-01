@@ -51,6 +51,7 @@ from cheshire_drivers.labware_interfaces import IPlate as IPlate
 from cheshire_drivers.labware_interfaces import ITipRack as ITipRack
 from cheshire_drivers.labware_interfaces import ITipSpot as ITipSpot
 from cheshire_drivers.labware_interfaces import ITrough as ITrough
+from cheshire_drivers.labware_interfaces import ITube as ITube
 from cheshire_drivers.labware_interfaces import IWell as IWell
 
 from cheshire_drivers.labware_models import LabwareIdentity as LabwareIdentity

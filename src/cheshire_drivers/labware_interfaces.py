@@ -11,11 +11,11 @@ from typing import Protocol, runtime_checkable
 class IContainer(Protocol):
     """A single pool of liquid: the unit every liquid-handling op acts on.
 
-    Mirrors PLR's ``Container`` (``Well`` and ``Trough`` are both Containers).
+    Mirrors PLR's ``Container`` (``Well``, ``Trough`` and ``Tube`` are all Containers).
     ``resource_name``/``position`` are how a driver re-finds the container on the
     deck: a well lives inside a plate (``resource_name`` = plate, ``position`` =
-    "A1"); a trough IS the deck resource (``resource_name`` = trough, ``position``
-    = None).
+    "A1"); a trough or a tube IS the deck resource (``resource_name`` = its own name,
+    ``position`` = None).
     """
 
     @property
@@ -205,6 +205,15 @@ class ITipRack(Protocol):
 class ITrough(IContainer, Protocol):
     """A standalone single-pool reservoir. Adds only identity metadata on top of
     ``IContainer``; ``resource_name`` equals ``name`` and ``position`` is None."""
+
+    @property
+    def name(self) -> str:
+        ...
+
+
+@runtime_checkable
+class ITube(IContainer, Protocol):
+    """One tube or vial. ``resource_name`` equals ``name`` and ``position`` is None."""
 
     @property
     def name(self) -> str:

@@ -1,19 +1,24 @@
 """PLR labware adapters and factory wrappers.
 
-Wraps PyLabRobot labware objects behind IPlate/IWell/ITipRack/ITipSpot/ITrough
+Wraps PyLabRobot labware objects behind IPlate/IWell/ITipRack/ITipSpot/ITrough/ITube
 interfaces. Each adapter is a live view: reads/writes propagate to the underlying
 PLR object.
 """
 
 import inspect
-from typing import Callable
+from typing import Callable, Generic, TypeVar
 
+import pylabrobot.resources as plr_resources
 from pylabrobot.resources.plate import Plate
 from pylabrobot.resources.well import Well
 from pylabrobot.resources.tip_rack import TipRack, TipSpot
 from pylabrobot.resources.trough import Trough
+from pylabrobot.resources.tube import Tube
 
-from cheshire_drivers.labware_interfaces import IPlate, IWell, ITipRack, ITipSpot, ITrough
+from cheshire_drivers.labware_interfaces import IPlate, IWell, ITipRack, ITipSpot, ITrough, ITube
+from cheshire_drivers.labware_seed import TubeSeedEntry
+
+_PLRContainer = TypeVar("_PLRContainer", Trough, Tube)
 
 
 class PLRWellAdapter(IWell):
@@ -204,15 +209,15 @@ class PLRTipRackAdapter(ITipRack):
         return spots
 
 
-class PLRTroughAdapter(ITrough):
-    """Adapts a PLR Trough to the ITrough protocol. Live view."""
+class _PLRContainerAdapter(Generic[_PLRContainer]):
+    """Live view of a PLR container that is the whole deck resource: a trough or a tube."""
 
-    def __init__(self, plr_trough: Trough) -> None:
-        self._trough = plr_trough
+    def __init__(self, plr_container: _PLRContainer) -> None:
+        self._container = plr_container
 
     @property
     def resource_name(self) -> str:
-        return self._trough.name
+        return self._container.name
 
     @property
     def position(self) -> str | None:
@@ -220,30 +225,38 @@ class PLRTroughAdapter(ITrough):
 
     @property
     def name(self) -> str:
-        return self._trough.name
+        return self._container.name
 
     @property
     def size_x(self) -> float:
-        return self._trough.get_size_x()
+        return self._container.get_size_x()
 
     @property
     def size_y(self) -> float:
-        return self._trough.get_size_y()
+        return self._container.get_size_y()
 
     @property
     def size_z(self) -> float:
-        return self._trough.get_size_z()
+        return self._container.get_size_z()
 
     @property
     def max_volume(self) -> float:
-        return self._trough.max_volume
+        return self._container.max_volume
 
     @property
     def volume(self) -> float:
-        return self._trough.tracker.volume
+        return self._container.tracker.volume
 
     def set_volume(self, volume: float) -> None:
-        self._trough.tracker.set_volume(volume)
+        self._container.tracker.set_volume(volume)
+
+
+class PLRTroughAdapter(_PLRContainerAdapter[Trough], ITrough):
+    """Adapts a PLR Trough to the ITrough protocol. Live view."""
+
+
+class PLRTubeAdapter(_PLRContainerAdapter[Tube], ITube):
+    """Adapts a PLR Tube to the ITube protocol. Live view."""
 
 
 # --- Factory wrappers ---
@@ -282,3 +295,29 @@ def plr_trough_factory(plr_factory: Callable[..., Trough]) -> Callable[..., PLRT
         plr_trough = plr_factory(*args, **kwargs)
         return PLRTroughAdapter(plr_trough)
     return wrapper
+
+
+def tube_factory(entry: TubeSeedEntry) -> Callable[[str], PLRTubeAdapter]:
+    """A factory for the tube a catalog entry describes.
+
+    An entry that names a PyLabRobot tube builds PyLabRobot's own definition. An entry with no
+    ``plr_class_name`` is a tube the user described, built from its size and volume.
+    """
+    plr_name = entry.plr_class_name
+    if plr_name is None:
+        return lambda name: PLRTubeAdapter(Tube(
+            name, entry.size_x, entry.size_y, entry.size_z,
+            max_volume=entry.max_volume, model=entry.labware_type,
+        ))
+    plr_factory: Callable[[str], Tube] | None = getattr(plr_resources, plr_name, None)
+    if plr_factory is None:
+        raise RuntimeError(f"Tube {entry.labware_type!r} names PyLabRobot tube {plr_name!r}, which PyLabRobot does not have")
+
+    def build(name: str) -> PLRTubeAdapter:
+        built = plr_factory(name)
+        if not isinstance(built, Tube):
+            raise TypeError(
+                f"Tube {entry.labware_type!r} names PyLabRobot factory {plr_name!r}, which builds a {type(built).__name__}, not a Tube"
+            )
+        return PLRTubeAdapter(built)
+    return build

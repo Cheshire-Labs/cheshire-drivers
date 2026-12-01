@@ -20,6 +20,7 @@ from cheshire_drivers.labware_seed import (
     get_carrier_site_identifiers,
     load_labware_seed,
 )
+from cheshire_drivers.plr.labware_from_geometry import plate_from_geometry
 from cheshire_drivers.plr.labware_converter import (
     PLRLabwareConverter,
     _HasPlateGeometry,
@@ -102,9 +103,7 @@ def test_seed_names_resolve_to_current_plr_factories(seed_entries: list) -> None
 def test_seed_plate_satisfies_iplate_protocol(seed_entries: list) -> None:
     """Every plate entry must satisfy `_HasPlateGeometry` + per-well `_HasWellGeometry`.
 
-    These protocols define the contract `PLRLabwareConverter.to_plr_plate()`
-    consumes. Drift here means orca-client's custom-labware reconstruction
-    will fail at runtime for labware sourced from this seed.
+    Drift here means a plate built from this seed's geometry will fail at runtime.
     """
     plates = [e for e in seed_entries if isinstance(e, PlateSeedEntry)]
     assert plates, "seed has no plate entries"
@@ -120,7 +119,7 @@ def test_seed_plate_satisfies_iplate_protocol(seed_entries: list) -> None:
 
 
 def test_seed_plate_geometry_round_trips_to_plr(seed_entries: list) -> None:
-    """For every plate entry, reconstructing via PLRLabwareConverter produces
+    """For every plate entry, building through plate_from_geometry produces
     a PLR Plate whose top-level dimensions match the seed (and the original
     PLR factory). This is the geometry-construction correctness gate for
     custom labware.
@@ -129,7 +128,7 @@ def test_seed_plate_geometry_round_trips_to_plr(seed_entries: list) -> None:
     plates = [e for e in seed_entries if isinstance(e, PlateSeedEntry)]
 
     for plate in plates:
-        plr_plate = converter.to_plr_plate(plate)
+        plr_plate = converter.to_plr_plate(plate_from_geometry(plate)("seed_plate"))
         assert isinstance(plr_plate, Plate)
         assert plr_plate.get_size_x() == pytest.approx(plate.size_x), plate.labware_type
         assert plr_plate.get_size_y() == pytest.approx(plate.size_y), plate.labware_type

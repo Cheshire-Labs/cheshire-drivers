@@ -64,6 +64,7 @@ _EXPORTS: dict[str, str] = {
     "ITipSpot": "cheshire_drivers.labware_interfaces",
     "ITransporterDriver": "cheshire_drivers.interfaces",
     "ITrough": "cheshire_drivers.labware_interfaces",
+    "ITube": "cheshire_drivers.labware_interfaces",
     "IWasteDriver": "cheshire_drivers.interfaces",
     "IWell": "cheshire_drivers.labware_interfaces",
     "IWidthGripperJawDriver": "cheshire_drivers.interfaces",

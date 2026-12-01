@@ -1110,10 +1110,11 @@ class _SimDeckItem:
 
     name: str
     catalog_ref: str
+    definition: Optional[LabwareSeedEntry] = None
 
     @property
     def _seed(self) -> Optional[LabwareSeedEntry]:
-        return _labware_seed_index().get(self.catalog_ref)
+        return self.definition or _labware_seed_index().get(self.catalog_ref)
 
     @property
     def category(self) -> Optional[str]:
@@ -1168,11 +1169,13 @@ class LiquidHandlerSimMixin(RetractsHeadsBeforeTravel, Sim, ILiquidHandlerDriver
         if occupant is not None and occupant.name != name:
             raise ValueError(f"Site {site} is already occupied by '{occupant.name}'.")
 
-    def _place_on_deck(self, name: str, catalog_ref: str, site: str) -> None:
+    def _place_on_deck(
+        self, name: str, catalog_ref: str, site: str, definition: Optional[LabwareSeedEntry] = None,
+    ) -> None:
         self._require_site_free_for(site, name)
         if self._site_of(name) is not None:
             raise ValueError(f"Labware '{name}' is already on the deck.")
-        self._deck[site] = _SimDeckItem(name=name, catalog_ref=catalog_ref)
+        self._deck[site] = _SimDeckItem(name=name, catalog_ref=catalog_ref, definition=definition)
 
     async def configure_deck(self, config: DeckLayoutConfig) -> LabwareStateResponse:
         await self._sim(f"Configure deck: {config.deck_type} with {len(config.resources)} resources")
@@ -1227,6 +1230,7 @@ class LiquidHandlerSimMixin(RetractsHeadsBeforeTravel, Sim, ILiquidHandlerDriver
                 resource.name,
                 resource.catalog_ref,
                 _site_label_for(resource.parent_id, resource.site_index or 0),
+                resource.definition,
             )
         return self._empty_response
 
@@ -1309,7 +1313,7 @@ class LiquidHandlerSimMixin(RetractsHeadsBeforeTravel, Sim, ILiquidHandlerDriver
 
     async def add_deck_labware(self, request: AddDeckLabwareRequest) -> None:
         await self._sim(f"Add deck labware {request.name} ({request.catalog_ref}) at {request.at}")
-        self._place_on_deck(request.name, request.catalog_ref, request.at)
+        self._place_on_deck(request.name, request.catalog_ref, request.at, request.definition)
 
     async def remove_deck_labware(self, request: RemoveDeckLabwareRequest) -> None:
         await self._sim(f"Remove deck labware {request.name}")

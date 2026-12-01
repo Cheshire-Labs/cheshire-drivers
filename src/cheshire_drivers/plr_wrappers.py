@@ -132,6 +132,8 @@ from pylabrobot.resources.well import Well as PLRWell
 from pylabrobot.visualizer import Visualizer
 
 from cheshire_drivers.plr_volume_tracker import LenientVolumeTracker
+from cheshire_drivers.labware_seed import LabwareSeedEntry, PlateSeedEntry, TroughSeedEntry
+from cheshire_drivers.plr_labware_from_geometry import plr_plate_from_geometry, plr_trough_from_geometry
 
 from pylabrobot.legacy.sealing.backend import SealerBackend as PLRSealerBackend
 from pylabrobot.shaking import ShakerBackend as PLRShakerBackend
@@ -703,9 +705,23 @@ _CATALOG_SUBMODULES = (
 )
 
 
-def create_catalog_resource(catalog_ref: str, name: str) -> PLRResource:
-    """Build the PLR labware a catalog reference names."""
+def _resource_from_its_definition(definition: LabwareSeedEntry, name: str) -> PLRResource:
+    if isinstance(definition, PlateSeedEntry):
+        return plr_plate_from_geometry(definition)(name)
+    if isinstance(definition, TroughSeedEntry):
+        return plr_trough_from_geometry(definition)(name)
+    raise ValueError(
+        f"Labware {definition.labware_type!r} is a {definition.category} with no PyLabRobot definition, "
+        f"and a deck cannot build a {definition.category} from its geometry."
+    )
+
+
+def create_catalog_resource(catalog_ref: str, name: str, definition: LabwareSeedEntry | None = None) -> PLRResource:
+    """Build the PLR labware a catalog reference names, or the one ``definition`` describes."""
     import importlib
+
+    if definition is not None:
+        return _resource_from_its_definition(definition, name)
 
     import pylabrobot.resources as plr_resources
 
@@ -1558,6 +1574,7 @@ class PLRLiquidHandlerWrapper(
             catalog_ref=request.catalog_ref,
             parent_id=parent_id,
             site_index=site_index,
+            definition=request.definition,
         )
         resource = self._create_resource(config)
         self._place_resource(resource, config)
@@ -1652,7 +1669,7 @@ class PLRLiquidHandlerWrapper(
     # --- Internal helpers ---
 
     def _create_resource(self, config: DeckResourceConfig) -> PLRResource:
-        return create_catalog_resource(config.catalog_ref, config.name)
+        return create_catalog_resource(config.catalog_ref, config.name, config.definition)
 
     def _place_resource(self, resource: PLRResource, config: DeckResourceConfig) -> None:
         from pylabrobot.resources import Carrier

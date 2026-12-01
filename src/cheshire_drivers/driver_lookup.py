@@ -67,12 +67,15 @@ from cheshire_drivers.sims import (
     SimWasteDriver,
 )
 from cheshire_drivers.translator_driver import SimTranslatorDriver
+from cheshire_drivers.custom_drivers import CustomDriverNotInstalledError, custom_driver_class
+from cheshire_drivers.stand_in_driver import StandInDriver
 from cheshire_drivers.venus_driver import SimulationVenusProtocolDriver, VenusProtocolDriver
 
 Driver: TypeAlias = BaseDriver | ITransporterDriver
 
 DEFAULT_SIM_CHANNELS = 8
 _OPENTRONS_PORT = 31950
+_DEVICE_NAME_ARGUMENT = "name"
 _PRECISE_FLEX_PORT = 10100
 _LOOPBACK = "127.0.0.1"
 
@@ -219,8 +222,20 @@ def _concrete_for(kind: str, real: RealDriverSetup) -> _Concrete | None:
     return None if real.backend is None else _CONCRETE.get((kind, real.backend))
 
 
+def names_a_custom_driver(setup: DeviceSetup) -> bool:
+    """True when the setup names a driver or a simulator a user's own package registers."""
+    return setup.sim.driver is not None or (setup.real is not None and setup.real.type == "custom")
+
+
+def _custom_class(kind: str, registered_as: str) -> type:
+    return custom_driver_class(registered_as, is_arm=kind in _ARM_KINDS)
+
+
 def real_driver_class(kind: str, real: RealDriverSetup) -> type:
     """The class a real setup builds, read without building it, so the server can see its interfaces."""
+    if real.type == "custom":
+        assert real.driver is not None
+        return _custom_class(kind, real.driver)
     if real.type == "human":
         if kind != "transporter":
             raise ValueError(f"a person can only be a transporter, not a {kind}")
@@ -259,6 +274,8 @@ def _liquid_handler_sims(real: RealDriverSetup) -> _LiquidHandlerSims:
 def sim_driver_class(kind: str, setup: DeviceSetup, deck_modeling: bool = False) -> type:
     """The class `build_sim_driver` builds for this setup, read without building it."""
     real = setup.real
+    if setup.sim.driver is not None:
+        return _custom_class(kind, setup.sim.driver)
     if setup.sim.use_vendor_sim:
         return _vendor_sim_class(kind, real)
     if real is not None and real.type == "venus":
@@ -271,13 +288,24 @@ def sim_driver_class(kind: str, setup: DeviceSetup, deck_modeling: bool = False)
         return ChatterboxLiquidHandlerWithProtocolDriver
     sim_class = SIM_DRIVER_CLASS_BY_KIND.get(kind)
     if sim_class is None:
-        raise ValueError(f"no simulator for kind {kind!r}.")
+        raise ValueError(
+            f"no simulator for kind {kind!r}. Orca ships none for this kind, so register one from your own package "
+            f"and name it in sim.driver of the device's setup file."
+        )
     return sim_class
 
 
 def sim_driver_interfaces(kind: str, setup: DeviceSetup, deck_modeling: bool = False) -> frozenset[str]:
     """What the device's simulator implements, known from its setup without building anything."""
     return interfaces_of_class(sim_driver_class(kind, setup, deck_modeling))
+
+
+def check_run_simulator_interfaces(kind: str, setup: DeviceSetup, deck_modeling: bool = False) -> frozenset[str]:
+    """What a check run's simulator implements: the device's own, or the stand-in's when this computer does not have it."""
+    try:
+        return sim_driver_interfaces(kind, setup, deck_modeling)
+    except CustomDriverNotInstalledError:
+        return StandInDriver.interfaces
 
 
 def driver_interfaces(kind: str, setup: DeviceSetup, deck_modeling: bool = False) -> frozenset[str]:
@@ -289,6 +317,8 @@ def driver_interfaces(kind: str, setup: DeviceSetup, deck_modeling: bool = False
 
 def _connected_class(kind: str, real: RealDriverSetup) -> type | None:
     """The class whose constructor takes this setup's connection values, or None if the driver takes none."""
+    if real.type == "custom":
+        return real_driver_class(kind, real)
     if real.type != "plr":
         return None
     concrete = _concrete_for(kind, real)
@@ -304,23 +334,70 @@ def _check_connection(name: str, kind: str, setup: DeviceSetup, real: RealDriver
         return
     parameters = inspect.signature(connected).parameters
     given = _connection_arguments(real.connection)
-    refused = sorted(set(given) - set(parameters))
+    named = f"driver {real.driver!r}" if real.type == "custom" else f"backend {real.backend!r}"
+    takes_any_field = any(value.kind is inspect.Parameter.VAR_KEYWORD for value in parameters.values())
+    refused = [] if takes_any_field else sorted(set(given) - set(parameters))
     if refused:
-        raise ValueError(f"Device {name!r}: backend {real.backend!r} does not take connection field(s) {refused}.")
+        raise ValueError(f"Device {name!r}: {named} does not take connection field(s) {refused}.")
     required = {
         parameter for parameter, value in parameters.items()
         if value.default is inspect.Parameter.empty
         and value.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
     }
+    if real.type == "custom":
+        required.discard(_DEVICE_NAME_ARGUMENT)
     missing = sorted(required - set(given))
     if missing and not (real.connection is None and setup.sim.use_vendor_sim):
-        raise ValueError(f"Device {name!r}: backend {real.backend!r} needs connection field(s) {missing}.")
+        raise ValueError(f"Device {name!r}: {named} needs connection field(s) {missing}.")
+
+
+def _custom_real_class_or_none(kind: str, setup: DeviceSetup) -> type | None:
+    real = setup.real
+    if real is None or real.type != "custom":
+        return None
+    try:
+        return real_driver_class(kind, real)
+    except CustomDriverNotInstalledError:
+        return None
+
+
+def _refuse_a_simulator_that_is_the_real_class(name: str, kind: str, setup: DeviceSetup, sim_class: type) -> None:
+    real_class = _custom_real_class_or_none(kind, setup)
+    if real_class is not None and sim_class is real_class:
+        assert setup.real is not None
+        raise ValueError(
+            f"Device {name!r}: its simulator {setup.sim.driver!r} is {sim_class.__name__}, the same class as real driver "
+            f"{setup.real.driver!r}, so a simulated run would drive the real instrument."
+        )
+
+
+def _refuse_a_simulator_with_other_interfaces(name: str, kind: str, setup: DeviceSetup, sim_class: type) -> None:
+    real_class = _custom_real_class_or_none(kind, setup)
+    if real_class is None:
+        return
+    real_interfaces, sim_interfaces = interfaces_of_class(real_class), interfaces_of_class(sim_class)
+    if real_interfaces != sim_interfaces:
+        assert setup.real is not None
+        raise ValueError(
+            f"Device {name!r}: real driver {setup.real.driver!r} implements {sorted(real_interfaces)} but its simulator "
+            f"{sim_class.__name__} implements {sorted(sim_interfaces)}. Sim, check run and live must accept the same commands."
+        )
 
 
 def check_device_setup(name: str, kind: str, setup: DeviceSetup) -> None:
     """Refuse at load a setup that could never build, naming the device and what is wrong."""
     real = setup.real
-    if real is not None:
+    if real is not None and real.type == "custom":
+        try:
+            real_driver_class(kind, real)
+        except CustomDriverNotInstalledError:
+            # A server need not have the user's package. The computer that runs the device refuses a wrong name.
+            pass
+        except ValueError as refused:
+            raise ValueError(f"Device {name!r}: {refused}") from refused
+        else:
+            _check_connection(name, kind, setup, real)
+    elif real is not None:
         try:
             real_driver_class(kind, real)
         except (ImportError, ValueError) as refused:
@@ -328,8 +405,27 @@ def check_device_setup(name: str, kind: str, setup: DeviceSetup) -> None:
         _check_connection(name, kind, setup, real)
     if setup.sim.use_vendor_sim:
         _check_vendor_sim(name, kind, real)
-    if setup.sim.faults and (setup.sim.use_vendor_sim or (real is not None and real.type == "venus")):
+    if kind not in SIM_DRIVER_CLASS_BY_KIND or setup.sim.driver is not None:
+        try:
+            sim_class = sim_driver_class(kind, setup)
+        except CustomDriverNotInstalledError:
+            pass
+        except ValueError as refused:
+            raise ValueError(f"Device {name!r}: {refused}") from refused
+        else:
+            _refuse_a_simulator_that_is_the_real_class(name, kind, setup, sim_class)
+    if real is not None and real.type == "custom":
+        try:
+            sim_class = sim_driver_class(kind, setup)
+        except ValueError:
+            pass
+        else:
+            _refuse_a_simulator_with_other_interfaces(name, kind, setup, sim_class)
+    cannot_inject = setup.sim.use_vendor_sim or setup.sim.driver is not None or (real is not None and real.type == "venus")
+    if setup.sim.faults and cannot_inject:
         raise ValueError(f"Device {name!r}: its simulator cannot inject faults, so sim.faults would do nothing.")
+    if setup.grip_range is not None and kind not in _ARM_KINDS:
+        raise ValueError(f"Device {name!r}: only an arm takes a grip_range, and this is a {kind}.")
     if setup.arm is None:
         return
     if kind not in _ARM_KINDS:
@@ -357,11 +453,23 @@ def _build_venus(cls: type[VenusProtocolDriver | SimulationVenusProtocolDriver],
     )
 
 
+def _build_custom_driver(request: DriverRequest, real: RealDriverSetup) -> Driver:
+    """A user's real driver, built with its connection values and, if its constructor takes one, the device name."""
+    driver_class = real_driver_class(request.kind, real)
+    arguments = _connection_arguments(real.connection)
+    if _DEVICE_NAME_ARGUMENT in inspect.signature(driver_class).parameters:
+        arguments[_DEVICE_NAME_ARGUMENT] = request.name
+    driver: Driver = driver_class(**arguments)
+    return driver
+
+
 def build_real_driver(request: DriverRequest) -> Driver | None:
     """The device's real driver. Building it touches no hardware. None when no real hardware is set up yet."""
     real = request.setup.real
     if real is None or (real.connection is None and request.setup.sim.use_vendor_sim):
         return None
+    if real.type == "custom":
+        return _build_custom_driver(request, real)
     if real.type == "human":
         return HumanTransporterDriver(request.name)
     if real.type == "venus":
@@ -419,8 +527,11 @@ def build_sim_driver(request: DriverRequest) -> Driver:
     sim = request.setup.sim
     try:
         driver_class = sim_driver_class(request.kind, request.setup, request.deck_modeling)
+    except CustomDriverNotInstalledError as missing:
+        raise CustomDriverNotInstalledError(f"Device {request.name!r}: {missing}") from missing
     except ValueError as refused:
         raise ValueError(f"Device {request.name!r}: {refused}") from refused
+    _refuse_a_simulator_that_is_the_real_class(request.name, request.kind, request.setup, driver_class)
     if sim.use_vendor_sim:
         return _vendor_sim(request, driver_class)
     if driver_class is SimulationVenusProtocolDriver:
@@ -430,3 +541,11 @@ def build_sim_driver(request: DriverRequest) -> Driver:
             num_channels=sim.channels or DEFAULT_SIM_CHANNELS, visualize=request.visualize, name=request.name,
         )
     return driver_class(request.name, faults=list(sim.faults)) if sim.faults else driver_class(request.name)
+
+
+def build_check_run_simulator(request: DriverRequest) -> Driver:
+    """The simulator a check run runs: the device's own, or a stand-in when this computer does not have it."""
+    try:
+        return build_sim_driver(request)
+    except CustomDriverNotInstalledError:
+        return StandInDriver(request.name)
