@@ -408,4 +408,4 @@ def test_the_dispatch_modes_are_listed_in_one_order() -> None:
 
 def test_the_protocol_version_is_pinned() -> None:
     """Both ends close 1002 on a version mismatch, so a wire change ships as a new version: change it here too."""
-    assert PROTOCOL_VERSION == "1.8.0"
+    assert PROTOCOL_VERSION == "1.9.0"

@@ -51,8 +51,13 @@ class VenusProtocols(_Setup):
 
 
 class RealDriverSetup(_Setup):
-    type: Literal["plr", "venus", "human"]
+    type: Literal["plr", "venus", "human", "custom"]
     backend: str | None = Field(default=None, description="A PyLabRobot backend class or a device name the lookup maps.")
+    driver: str | None = Field(
+        default=None,
+        min_length=1,
+        description="The name a user's installed package registers its own driver class under (custom_drivers.py).",
+    )
     connection: DeviceConnection | None = None
     venus: VenusProtocols | None = None
 
@@ -63,9 +68,17 @@ class RealDriverSetup(_Setup):
         return self
 
     @model_validator(mode="after")
+    def _custom_names_a_driver(self) -> Self:
+        if self.type == "custom" and not self.driver:
+            raise ValueError("a 'custom' driver needs a driver")
+        return self
+
+    @model_validator(mode="after")
     def _sets_only_what_its_driver_reads(self) -> Self:
-        read_by = {"plr": {"backend", "connection"}, "venus": {"venus"}, "human": set()}[self.type]
-        given = {"backend": self.backend, "connection": self.connection, "venus": self.venus}
+        read_by = {
+            "plr": {"backend", "connection"}, "venus": {"venus"}, "human": set(), "custom": {"driver", "connection"},
+        }[self.type]
+        given = {"backend": self.backend, "driver": self.driver, "connection": self.connection, "venus": self.venus}
         unread = sorted(name for name, value in given.items() if value is not None and name not in read_by)
         if unread:
             raise ValueError(f"a '{self.type}' driver does not read {unread}")
@@ -80,12 +93,26 @@ def _is_plain_file_name(name: str) -> bool:
 
 
 class SimDriverSetup(_Setup):
+    driver: str | None = Field(
+        default=None,
+        min_length=1,
+        description="The name a user's installed package registers its own simulator class under (custom_drivers.py).",
+    )
     channels: Literal[1, 8, 96] | None = None
     faults: list[FaultSpec] = Field(default_factory=list)
     use_vendor_sim: bool = False
     simulator_config: str | None = Field(
         default=None, description="Instrument-config file name, in the lab PC's vendor-sim config folder.",
     )
+
+    @model_validator(mode="after")
+    def _a_users_simulator_reads_no_shipped_setting(self) -> Self:
+        if self.driver is None:
+            return self
+        unread = sorted(name for name, given in {"channels": self.channels, "use_vendor_sim": self.use_vendor_sim}.items() if given)
+        if unread:
+            raise ValueError(f"a user's simulator does not read {unread}")
+        return self
 
     @model_validator(mode="after")
     def _vendor_sim_names_one_file(self) -> Self:
@@ -99,17 +126,43 @@ class SimDriverSetup(_Setup):
         return self
 
 
+class GripRange(_Setup):
+    """The narrowest and widest labware an arm's gripper holds, in mm."""
+
+    min_mm: float = Field(ge=0)
+    max_mm: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _min_is_not_above_max(self) -> Self:
+        if self.min_mm > self.max_mm:
+            raise ValueError(f"min_mm ({self.min_mm}) is above max_mm ({self.max_mm})")
+        return self
+
+    def holds(self, width_mm: float) -> bool:
+        return self.min_mm <= width_mm <= self.max_mm
+
+
 class DeviceSetup(_Setup):
     client: str | None = Field(default=None, description="The orca-client that runs this device. None means the server's default client.")
     arm: dict[str, JsonValue] | None = Field(
         default=None, description="The gripper bolted to an arm, which its controller cannot report (plr/pf400_arm.py).",
+    )
+    grip_range: GripRange | None = Field(
+        default=None,
+        description="The widths an arm's gripper holds with the fingers fitted. None means Orca does not check a grip against it.",
     )
     real: RealDriverSetup | None = None
     sim: SimDriverSetup = Field(default_factory=SimDriverSetup)
     always_sim: bool = False
 
     @model_validator(mode="after")
-    def _built_in_client_has_only_plain_sims(self) -> Self:
+    def _simulator_is_not_registered_under_the_real_drivers_name(self) -> Self:
+        if self.real is not None and self.real.driver is not None and self.real.driver == self.sim.driver:
+            raise ValueError(f"sim.driver {self.sim.driver!r} is the real driver's name, so a simulated run would drive the real instrument")
+        return self
+
+    @model_validator(mode="after")
+    def _built_in_client_has_no_real_driver_and_no_vendor_sim(self) -> Self:
         if self.client != BUILTIN_CLIENT:
             return self
         if self.real is not None:

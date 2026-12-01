@@ -7,9 +7,8 @@ store seeds itself from `load_labware_seed()` at boot.
 The discriminated union shape keeps per-category constraints local while
 letting consumers iterate a single `list[LabwareSeedEntry]` collection.
 Plate entries satisfy the `_HasPlateGeometry` and `_HasWellGeometry`
-protocols from `cheshire_drivers.plr.labware_converter`, so
-`PLRLabwareConverter.to_plr_plate()` reconstructs a usable PLR `Plate`
-directly from a `PlateSeedEntry`.
+protocols from `cheshire_drivers.plr.labware_converter`.
+`plate_from_geometry` builds a usable PLR plate from a `PlateSeedEntry`.
 """
 
 from functools import lru_cache
@@ -36,6 +35,8 @@ class WellSeedEntry(BaseModel):
     max_volume: float
     bottom_type: str
     volume: float = 0.0
+    material_z_thickness: float | None = None
+    """How thick the well's floor is. A liquid handler needs it to find the inside bottom of a well."""
 
 
 class PlateSeedEntry(BaseModel):
@@ -116,16 +117,18 @@ class TroughSeedEntry(BaseModel):
     labware_type: str
     display_name: str
     vendor: str | None = None
-    plr_class_name: str
+    plr_class_name: str | None = None
     size_x: float
     size_y: float
     size_z: float
     max_volume: float
     bottom_type: str
+    material_z_thickness: float | None = None
+    """How thick the trough's floor is. A liquid handler needs it to find the inside bottom."""
 
 
 class TubeSeedEntry(BaseModel):
-    """Tube (single-vessel) geometry."""
+    """One tube or vial. With no `plr_class_name` it is a tube the user described by size and volume."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -133,7 +136,7 @@ class TubeSeedEntry(BaseModel):
     labware_type: str
     display_name: str
     vendor: str | None = None
-    plr_class_name: str
+    plr_class_name: str | None = None
     size_x: float
     size_y: float
     size_z: float

@@ -287,7 +287,7 @@ def _unwrap_adapter(adapter: object) -> object:
     if isinstance(adapter, PLRTipRackAdapter):
         return adapter._rack
     if isinstance(adapter, PLRTroughAdapter):
-        return adapter._trough
+        return adapter._container
     return adapter
 
 

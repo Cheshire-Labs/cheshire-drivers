@@ -143,6 +143,9 @@ class BaseDriver(DriverHooks, ABC):
     not the driver.
     """
 
+    # What a driver advertises when it names no interface of its own: the commands every device has.
+    interfaces: ClassVar[frozenset[str]] = frozenset({"IDevice"})
+
     @lifecycle
     @external
     @abstractmethod

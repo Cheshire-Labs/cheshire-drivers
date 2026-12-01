@@ -20,6 +20,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from typing_extensions import Self
 
+from cheshire_drivers.labware_seed import LabwareSeedEntry
 from cheshire_drivers.layered_parameters import merge_patch_over
 
 
@@ -349,12 +350,14 @@ class AddDeckLabwareRequest(_StrictModel):
     """Materialize one labware (plate, tip rack, or trough) on the deck at a
     site, created from catalog_ref. Adds the deck-projection object; moves no
     hardware. ``well_state`` optionally seeds the new labware's initial per-well
-    volumes / tip layout (sparse override)."""
+    volumes / tip layout (sparse override). ``definition`` is the geometry of a
+    labware that has no PyLabRobot definition; the device builds it from that."""
 
     name: str
     catalog_ref: str
     at: str
     well_state: LabwareWellState | None = None
+    definition: LabwareSeedEntry | None = None
 
 
 class RemoveDeckLabwareRequest(_StrictModel):
@@ -739,6 +742,8 @@ class DeckResourceConfig(_StrictModel):
     parent_id: str | None = None
     site_index: int | None = None
     well_state: LabwareWellState | None = None
+    definition: LabwareSeedEntry | None = None
+    """The geometry of a labware that has no PyLabRobot definition. The device builds it from this, not from ``catalog_ref``."""
 
 
 class DeckLayoutConfig(_StrictModel):

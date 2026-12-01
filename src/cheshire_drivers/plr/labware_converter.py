@@ -1,28 +1,24 @@
-"""Converts IPlate/IWell to PLR objects for PLR-backed devices.
+"""Converts IPlate/IWell/ITrough/ITube to PLR objects for PLR-backed devices.
 
 Used by PLR device wrappers (e.g., liquid handler) when they need
 native PLR objects for coordinate calculations and backend operations.
 
-Adapter-unwrap branch: input is a PLRPlateAdapter (or matching well /
-trough / tip-rack adapter) wrapping an existing PLR object -- return
-the wrapped PLR object directly so parent chains, trackers, and
-callbacks survive.
-
-Geometry-construction branch: input is a non-PLR IPlate-shaped object
-(e.g. a PlateSeedEntry from cheshire_drivers.labware_seed, the shape
-orca-client receives over the wire for custom labware). Build a fresh
-PLR Plate from the protocol-typed geometry fields.
+Each input is an adapter (PLRPlateAdapter, or the matching well / trough /
+tube / tip-rack adapter) wrapping an existing PLR object. The wrapped object
+is returned directly so parent chains, trackers, and callbacks survive.
+A plate described by a catalog entry is built with `plate_from_geometry` first.
 """
 
 from typing import Protocol, runtime_checkable
 
 from pylabrobot.resources.plate import Plate
-from pylabrobot.resources.well import Well, WellBottomType
-from pylabrobot.resources.resource import Coordinate
+from pylabrobot.resources.well import Well
 from pylabrobot.resources.trough import Trough
+from pylabrobot.resources.tube import Tube
 from pylabrobot.resources.tip_rack import TipRack
 
-from cheshire_drivers.plr.labware import PLRPlateAdapter, PLRWellAdapter, PLRTroughAdapter, PLRTipRackAdapter
+from cheshire_drivers.labware_interfaces import IPlate, ITube, IWell
+from cheshire_drivers.plr.labware import PLRPlateAdapter, PLRWellAdapter, PLRTroughAdapter, PLRTipRackAdapter, PLRTubeAdapter
 
 
 @runtime_checkable
@@ -66,28 +62,25 @@ class _HasPlateGeometry(Protocol):
 
 
 class PLRLabwareConverter:
-    """Converts IPlate/IWell/ITrough to PLR objects for PLR-backed devices."""
+    """Converts IPlate/IWell/ITrough/ITube to PLR objects for PLR-backed devices."""
 
-    def to_plr_plate(self, plate: _HasPlateGeometry) -> Plate:
-        """Convert an IPlate to a PLR Plate.
-
-        Adapter-unwrap branch (input wraps a PLR Plate already): unwraps
-        the adapter, preserving all PLR references (parent chains,
-        trackers, callbacks).
-
-        Geometry-construction branch (input is a non-PLR IPlate, e.g. a
-        PlateSeedEntry): constructs a new PLR Plate from the protocol-
-        typed geometry data.
-        """
+    def to_plr_plate(self, plate: IPlate | PLRPlateAdapter) -> Plate:
+        """The PLR Plate behind a plate adapter, with its parent chain, trackers and callbacks."""
         if isinstance(plate, PLRPlateAdapter):
             return plate._plate
-        return self._construct_plate(plate)
+        raise TypeError(f"Cannot convert {type(plate).__name__!r} to a PLR Plate: only PLRPlateAdapter is supported.")
 
-    def to_plr_well(self, well: _HasWellGeometry) -> Well:
-        """Convert an IWell to a PLR Well."""
+    def to_plr_well(self, well: IWell | PLRWellAdapter) -> Well:
+        """The PLR Well behind a well adapter."""
         if isinstance(well, PLRWellAdapter):
             return well._well
-        return self._construct_well(well)
+        raise TypeError(f"Cannot convert {type(well).__name__!r} to a PLR Well: only PLRWellAdapter is supported.")
+
+    def to_plr_tube(self, tube: ITube | PLRTubeAdapter) -> Tube:
+        """The PLR Tube behind an ITube. Only ``PLRTubeAdapter`` is supported."""
+        if isinstance(tube, PLRTubeAdapter):
+            return tube._container
+        raise TypeError(f"Cannot convert {type(tube).__name__!r} to a PLR Tube: only PLRTubeAdapter is supported.")
 
     def to_plr_trough(self, trough: object) -> Trough:
         """Convert an ITrough to a PLR Trough.
@@ -97,7 +90,7 @@ class PLRLabwareConverter:
         dispatch rather than silently producing an empty trough.
         """
         if isinstance(trough, PLRTroughAdapter):
-            return trough._trough
+            return trough._container
         raise NotImplementedError(
             f"Cannot convert {type(trough).__name__!r} to a PLR Trough: only "
             f"PLRTroughAdapter is supported in V1. Wrap your trough with "
@@ -120,57 +113,3 @@ class PLRLabwareConverter:
             f"PLRTipRackAdapter at topology construction, or use one of the "
             f"PLR-backed tip racks from cheshire_drivers.plr.tip_racks.",
         )
-
-    def _construct_plate(self, plate: _HasPlateGeometry) -> Plate:
-        """Build a PLR Plate from IPlate geometry. Used for non-PLR labware."""
-        from pylabrobot.resources.utils import create_ordered_items_2d
-
-        ref_well = plate.well("A1")
-        bottom = WellBottomType(ref_well.bottom_type) if ref_well.bottom_type != "unknown" else WellBottomType.UNKNOWN
-
-        ordered_items = create_ordered_items_2d(
-            Well,
-            num_items_x=plate.num_cols,
-            num_items_y=plate.num_rows,
-            dx=0.0, dy=0.0, dz=0.0,
-            item_dx=plate.size_x / plate.num_cols,
-            item_dy=plate.size_y / plate.num_rows,
-            size_x=ref_well.size_x,
-            size_y=ref_well.size_y,
-            size_z=ref_well.size_z,
-            max_volume=ref_well.max_volume,
-            bottom_type=bottom,
-        )
-
-        plr_plate = Plate(
-            name=plate.name,
-            size_x=plate.size_x,
-            size_y=plate.size_y,
-            size_z=plate.size_z,
-            ordered_items=ordered_items,
-        )
-
-        # Set well volumes to match interface state
-        for row_idx in range(plate.num_rows):
-            for col_idx in range(plate.num_cols):
-                well_id = f"{chr(65 + row_idx)}{col_idx + 1}"
-                iwell = plate.well(well_id)
-                if iwell.volume > 0:
-                    plr_plate.get_well(well_id).set_volume(iwell.volume)
-
-        return plr_plate
-
-    def _construct_well(self, well: _HasWellGeometry) -> Well:
-        """Build a standalone PLR Well from IWell geometry."""
-        bottom = WellBottomType(well.bottom_type) if well.bottom_type != "unknown" else WellBottomType.UNKNOWN
-        plr_well = Well(
-            name=well.identifier,
-            size_x=well.size_x,
-            size_y=well.size_y,
-            size_z=well.size_z,
-            max_volume=well.max_volume,
-            bottom_type=bottom,
-        )
-        if well.volume > 0:
-            plr_well.set_volume(well.volume)
-        return plr_well

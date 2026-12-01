@@ -106,7 +106,7 @@ def _commands_of(interface: str, cls: type) -> dict[str, DeviceCommand]:
 
 
 def _interface_classes() -> dict[str, type]:
-    return {
+    named = {
         name.removesuffix("Driver"): cls
         for name, cls in vars(_interfaces).items()
         if isinstance(cls, type)
@@ -114,6 +114,7 @@ def _interface_classes() -> dict[str, type]:
         and name.endswith("Driver")
         and cls.__module__ == _interfaces.__name__
     }
+    return {**named, "IDevice": _interfaces.BaseDriver}
 
 
 def _same_command(a: DeviceCommand, b: DeviceCommand) -> bool:

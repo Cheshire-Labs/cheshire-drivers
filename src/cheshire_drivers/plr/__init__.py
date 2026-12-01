@@ -63,9 +63,11 @@ from cheshire_drivers.plr.labware import (
     PLRTipRackAdapter,
     PLRTipSpotAdapter,
     PLRTroughAdapter,
+    PLRTubeAdapter,
     plr_plate_factory,
     plr_tip_rack_factory,
     plr_trough_factory,
+    tube_factory,
 )
 from cheshire_drivers.plr.labware_converter import PLRLabwareConverter
 
@@ -106,10 +108,12 @@ __all__ = [
     "PLRTipRackAdapter",
     "PLRTipSpotAdapter",
     "PLRTroughAdapter",
+    "PLRTubeAdapter",
     # Labware factory wrappers
     "plr_plate_factory",
     "plr_tip_rack_factory",
     "plr_trough_factory",
+    "tube_factory",
     # Labware converter
     "PLRLabwareConverter",
 ]

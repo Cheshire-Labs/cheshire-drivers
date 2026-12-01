@@ -23,8 +23,8 @@ from cheshire_drivers.driver_introspection import MethodInfo
 
 # Protocol version for compatibility checking. Pinned as a Literal so a peer that
 # announces any other version fails ClientHello validation at the handshake.
-ProtocolVersion = Literal["1.8.0"]
-PROTOCOL_VERSION: ProtocolVersion = "1.8.0"
+ProtocolVersion = Literal["1.9.0"]
+PROTOCOL_VERSION: ProtocolVersion = "1.9.0"
 
 # A second connection for a client ID still heartbeating. The agent keeps redialing, so a
 # lab PC recovers from a network drop once the server notices the old socket died.
