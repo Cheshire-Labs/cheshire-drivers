@@ -154,3 +154,13 @@ def test_a_trough_with_a_bottom_pylabrobot_does_not_know_is_refused() -> None:
 
     with pytest.raises(ValueError, match="our_reservoir.*'round'"):
         trough_from_geometry(entry)
+
+
+def test_a_well_starts_holding_the_volume_its_entry_gives() -> None:
+    entry = _six_well_plate_with_a_wide_middle_gap()
+    entry.wells[0] = entry.wells[0].model_copy(update={"volume": 250.0})
+
+    plate = plate_from_geometry(entry)("plate_1")
+
+    assert plate.well(entry.wells[0].identifier).volume == 250.0
+    assert plate.well(entry.wells[1].identifier).volume == 0.0

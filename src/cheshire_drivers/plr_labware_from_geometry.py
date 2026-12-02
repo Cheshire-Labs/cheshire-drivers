@@ -30,6 +30,8 @@ def _well(plate_name: str, entry: WellSeedEntry) -> Well:
         max_volume=entry.max_volume,
     )
     well.location = Coordinate(entry.position_x, entry.position_y, entry.position_z)
+    if entry.volume > 0:
+        well.set_volume(entry.volume)
     return well
 
 
