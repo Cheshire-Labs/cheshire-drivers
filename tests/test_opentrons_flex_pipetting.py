@@ -786,6 +786,28 @@ class TestRefusedShapes:
         assert transport.commands == before
 
     @pytest.mark.asyncio
+    async def test_a_move_to_or_from_the_trash_rows_staging_pad_is_refused_before_the_gripper_moves(self) -> None:
+        driver, transport = await _bench(_EIGHT_CHANNEL, gripper=True)
+        before = list(transport.commands)
+
+        with pytest.raises(ValueError, match="'A4' is not on this deck"):
+            await driver.move_plate(MovePlateRequest(plate="plate_1", to_position="A4-slot"))
+        with pytest.raises(ValueError, match="'A4' is not on this deck"):
+            await driver.move_plate(MovePlateRequest(plate=None, from_position="A4-slot", to_position="D1-slot"))
+        assert transport.commands == before
+
+    @pytest.mark.asyncio
+    async def test_labware_cannot_be_added_on_the_trash_rows_staging_pad(self) -> None:
+        driver, transport = await _bench(_EIGHT_CHANNEL, gripper=True)
+        before = list(transport.commands)
+
+        with pytest.raises(ValueError, match="'A4' is not on this deck"):
+            await driver.add_deck_labware(
+                AddDeckLabwareRequest(name="plate_9", catalog_ref="Cor_96_wellplate_360ul_Fb", at="A4-slot")
+            )
+        assert transport.commands == before
+
+    @pytest.mark.asyncio
     async def test_an_op_on_a_bare_driver_names_what_it_actually_needs(self) -> None:
         """Ops that address deck contents need a deck. Channel motion needs a
         mounted head, which is initialize, so pointing it at configure_deck would

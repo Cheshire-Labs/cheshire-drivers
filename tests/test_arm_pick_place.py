@@ -6,6 +6,7 @@ sequence does now that it is built here from the resolved move.
 """
 
 import pytest
+from pylabrobot.brooks.precise_flex import WorkEnvelope
 from pylabrobot.resources import Coordinate
 
 from cheshire_drivers.move_parameters import (
@@ -18,6 +19,7 @@ from cheshire_drivers.plr.arm_pick_place import (
     EmptyGripError,
     UnreachableTargetError,
 )
+from cheshire_drivers.plate_side import PlateSide
 from tests.arm_backend_mock import RecordingArmBackend
 
 PAD = Coordinate(200.0, 100.0, 40.0)
@@ -29,6 +31,33 @@ def _handling(**overrides: str | float | None) -> MoveParameters:
 
 def _legs(backend: RecordingArmBackend) -> list[tuple[float, float, float]]:
     return [(round(m.x, 3), round(m.y, 3), round(m.z, 3)) for m in backend.moves()]
+
+
+async def _pick(
+    backend: RecordingArmBackend,
+    location: Coordinate,
+    direction: float,
+    handling: MoveParameters,
+    gripper_at: PlateSide = PlateSide.COLUMN_1,
+    envelope: WorkEnvelope | None = None,
+) -> None:
+    arm = ArmPickPlace(backend)
+    await arm.pick(location, direction, handling, arm.plan_for(handling, gripper_at), envelope=envelope)
+
+
+def _commands(backend: RecordingArmBackend) -> list[tuple[str, float | tuple[float, float, float]]]:
+    """Every arm and jaw command in order: ("move", (x, y, z)), ("jaws", position) or ("grip", position)."""
+    out: list[tuple[str, float | tuple[float, float, float]]] = []
+    for name, args in backend.calls:
+        if name == "move_to_location":
+            location = args[0]
+            assert isinstance(location, Coordinate)
+            out.append(("move", (round(location.x, 3), round(location.y, 3), round(location.z, 3))))
+        elif name == "move_gripper_joint_position":
+            position, kind = args
+            assert isinstance(position, float)
+            out.append(("grip" if kind == "close" else "jaws", round(position, 3)))
+    return out
 
 
 def _verbs(backend: RecordingArmBackend) -> list[str]:
@@ -43,13 +72,13 @@ def _verbs(backend: RecordingArmBackend) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_the_jaws_open_before_the_arm_reaches_in():
+async def test_the_jaws_open_over_the_site_before_the_arm_goes_down_onto_it():
     """Descending onto a plate with the fingers still closed is how you break one."""
     backend = RecordingArmBackend(has_rail=False)
 
-    await ArmPickPlace(backend).pick(PAD, direction=0.0, handling=SEED_MOVE_PARAMETERS)
+    await _pick(backend, PAD, direction=0.0, handling=SEED_MOVE_PARAMETERS)
 
-    assert _verbs(backend) == ["open", "move", "move", "close", "move"]
+    assert _verbs(backend) == ["move", "open", "move", "close", "move"]
 
 
 @pytest.mark.asyncio
@@ -58,7 +87,7 @@ async def test_the_jaws_open_a_step_off_the_grip_position_not_to_the_stop():
     is the move that meets the neighbours."""
     backend = RecordingArmBackend(has_rail=False)
 
-    await ArmPickPlace(backend).pick(PAD, direction=0.0, handling=_handling(jaw_opening=14.0))
+    await _pick(backend, PAD, direction=0.0, handling=_handling(jaw_opening=14.0))
 
     opens = [c[1] for c in backend.calls if c[0] == "move_gripper_joint_position"]
     assert opens[0] == (backend.closed_gripper_position + 14.0, "open")
@@ -70,7 +99,7 @@ async def test_the_grip_commands_the_calibrated_position_not_the_axis_floor():
     position error, which the controller reports as an overheating motor."""
     backend = RecordingArmBackend(has_rail=False)
 
-    await ArmPickPlace(backend).pick(PAD, direction=0.0, handling=SEED_MOVE_PARAMETERS)
+    await _pick(backend, PAD, direction=0.0, handling=SEED_MOVE_PARAMETERS)
 
     closes = [c[1] for c in backend.calls if c[0] == "move_gripper_joint_position"][1]
     assert closes == (backend.closed_gripper_position, "close")
@@ -81,7 +110,7 @@ async def test_a_pick_that_caught_nothing_says_so():
     backend = RecordingArmBackend(has_rail=False, grip_catches_nothing=True)
 
     with pytest.raises(EmptyGripError):
-        await ArmPickPlace(backend).pick(PAD, direction=0.0, handling=SEED_MOVE_PARAMETERS)
+        await _pick(backend, PAD, direction=0.0, handling=SEED_MOVE_PARAMETERS)
 
 
 @pytest.mark.asyncio
@@ -91,7 +120,8 @@ async def test_a_pick_that_caught_nothing_leaves_the_nest_before_it_raises():
     backend = RecordingArmBackend(has_rail=False, grip_catches_nothing=True)
 
     with pytest.raises(EmptyGripError):
-        await ArmPickPlace(backend).pick(
+        await _pick(
+            backend,
             PAD,
             direction=0.0,
             handling=_handling(resource_height=99.0, travel_margin=10.0, grasp_offset=20.0),
@@ -106,7 +136,8 @@ async def test_a_retreat_rises_by_the_depth_of_the_nest():
     the labware still inside it when the traverse starts."""
     backend = RecordingArmBackend(has_rail=False)
 
-    await ArmPickPlace(backend).pick(
+    await _pick(
+        backend,
         PAD,
         direction=0.0,
         handling=_handling(travel_margin=10.0, grasp_offset=60.0),
@@ -124,7 +155,8 @@ async def test_a_retreat_does_not_rise_by_the_height_of_the_labware():
 
     for height in (14.0, 99.0):
         backend.calls.clear()
-        await ArmPickPlace(backend).pick(
+        await _pick(
+            backend,
             PAD,
             direction=0.0,
             handling=_handling(
@@ -155,7 +187,8 @@ async def test_a_shelf_is_entered_along_the_approach_and_left_level():
     the shelf above."""
     backend = RecordingArmBackend(has_rail=False)
 
-    await ArmPickPlace(backend).pick(
+    await _pick(
+        backend,
         Coordinate(300.0, 0.0, 50.0),
         direction=0.0,
         handling=_handling(access_type="horizontal", clearance=40.0, z_above=10.0),
@@ -175,7 +208,8 @@ async def test_a_target_out_of_reach_is_refused_before_anything_moves():
     backend = RecordingArmBackend(has_rail=False)
 
     with pytest.raises(UnreachableTargetError):
-        await ArmPickPlace(backend).pick(
+        await _pick(
+            backend,
             Coordinate(900.0, 0.0, 50.0),
             direction=0.0,
             handling=SEED_MOVE_PARAMETERS,
@@ -191,7 +225,8 @@ async def test_a_retreat_that_would_leave_the_z_travel_is_refused_too():
     backend = RecordingArmBackend(has_rail=False)
 
     with pytest.raises(UnreachableTargetError):
-        await ArmPickPlace(backend).pick(
+        await _pick(
+            backend,
             Coordinate(300.0, 80.0, 395.0),
             direction=0.0,
             handling=_handling(clearance=2.0, grasp_offset=20.0),
@@ -229,7 +264,8 @@ async def test_an_arm_that_has_not_read_its_envelope_refuses_nothing_for_reach()
     no annulus to check against, and inventing one would refuse valid targets."""
     backend = RecordingArmBackend(has_rail=False)
 
-    await ArmPickPlace(backend).pick(
+    await _pick(
+        backend,
         Coordinate(900.0, 0.0, 50.0), direction=0.0, handling=SEED_MOVE_PARAMETERS
     )
 
@@ -249,7 +285,7 @@ async def test_a_move_with_a_speed_of_its_own_runs_the_whole_sequence_at_it():
     """
     backend = RecordingArmBackend(has_rail=False)
 
-    await ArmPickPlace(backend).pick(PAD, direction=0.0, handling=_handling(speed=20.0))
+    await _pick(backend, PAD, direction=0.0, handling=_handling(speed=20.0))
 
     names = [name for name, _ in backend.calls]
     assert backend.speeds == [20.0]
@@ -270,7 +306,7 @@ async def test_a_release_never_opens_past_the_end_of_the_gripper_axis():
     await ArmPickPlace(backend).place(PAD, direction=0.0, handling=_handling(jaw_opening=14.0))
 
     opens = [c[1] for c in backend.calls if c[0] == "move_gripper_joint_position"]
-    assert opens == [(82.0, "open")]
+    assert opens[0] == (82.0, "open")
 
 
 @pytest.mark.asyncio
@@ -283,7 +319,7 @@ async def test_an_arm_that_reports_no_axis_ceiling_opens_where_it_was_asked():
     await ArmPickPlace(backend).place(PAD, direction=0.0, handling=_handling(jaw_opening=14.0))
 
     opens = [c[1] for c in backend.calls if c[0] == "move_gripper_joint_position"]
-    assert opens == [(92.0, "open")]
+    assert opens[0] == (92.0, "open")
 
 
 @pytest.mark.asyncio
@@ -298,7 +334,7 @@ async def test_a_place_opens_a_step_off_where_the_labware_held_the_jaws():
     await ArmPickPlace(backend).place(PAD, direction=0.0, handling=_handling(jaw_opening=14.0))
 
     opens = [c[1] for c in backend.calls if c[0] == "move_gripper_joint_position"]
-    assert opens == [(held + 14.0, "open")]
+    assert opens[0] == (held + 14.0, "open")
 
 
 @pytest.mark.asyncio
@@ -308,7 +344,8 @@ async def test_a_margin_wider_than_the_hold_reads_the_grip_as_empty():
     backend = RecordingArmBackend(has_rail=False)  # a hold of HELD_LABWARE_UNITS = 3.0
 
     with pytest.raises(EmptyGripError):
-        await ArmPickPlace(backend).pick(
+        await _pick(
+            backend,
             PAD, direction=0.0, handling=_handling(plate_present_margin=5.0)
         )
 
@@ -317,7 +354,8 @@ async def test_a_margin_wider_than_the_hold_reads_the_grip_as_empty():
 async def test_a_margin_under_the_hold_reads_the_same_grip_as_holding_something():
     backend = RecordingArmBackend(has_rail=False)
 
-    await ArmPickPlace(backend).pick(
+    await _pick(
+        backend,
         PAD, direction=0.0, handling=_handling(plate_present_margin=2.0)
     )
 
@@ -330,7 +368,8 @@ async def test_a_vertical_pick_enters_from_above_the_labware_not_the_site_floor(
     the rack descends through the rack. The entry has to clear what it lands on."""
     backend = RecordingArmBackend(has_rail=False)
 
-    await ArmPickPlace(backend).pick(
+    await _pick(
+        backend,
         PAD,
         direction=0.0,
         handling=_handling(resource_height=99.0, travel_margin=10.0, clearance=20.0),
@@ -361,7 +400,8 @@ async def test_a_site_can_ask_for_more_room_than_the_labware_needs():
     a reason to enter higher, and nothing about the labware would say so."""
     backend = RecordingArmBackend(has_rail=False)
 
-    await ArmPickPlace(backend).pick(
+    await _pick(
+        backend,
         PAD,
         direction=0.0,
         handling=_handling(resource_height=14.0, travel_margin=10.0, clearance=200.0),
@@ -395,7 +435,8 @@ async def test_the_sites_floor_holds_on_the_way_out_as_well_as_the_way_in():
     retreat never reaches, so a move can clear the check and still leave too low."""
     backend = RecordingArmBackend(has_rail=False)
 
-    await ArmPickPlace(backend).pick(
+    await _pick(
+        backend,
         PAD,
         direction=0.0,
         handling=_handling(travel_margin=10.0, grasp_offset=20.0, clearance=200.0),
@@ -416,3 +457,256 @@ async def test_a_release_respects_the_sites_floor_too():
     )
 
     assert _legs(backend)[-1] == (200.0, 100.0, 240.0)
+
+
+@pytest.mark.asyncio
+async def test_a_grip_by_a_row_side_opens_and_closes_wider_by_the_same_amount():
+    backend = RecordingArmBackend(has_rail=False)
+
+    await _pick(
+        backend,
+        PAD, direction=0.0, handling=_handling(jaw_opening=14.0, resource_length=117.0), gripper_at=PlateSide.ROW_A
+    )
+
+    jaws = [c[1] for c in backend.calls if c[0] == "move_gripper_joint_position"]
+    assert jaws[0] == (backend.closed_gripper_position + 42.0 + 14.0, "open")
+    assert jaws[1] == (backend.closed_gripper_position + 42.0, "close")
+
+
+@pytest.mark.asyncio
+async def test_a_grip_wider_than_the_jaws_open_is_refused_before_anything_moves():
+    backend = RecordingArmBackend(has_rail=False, gripper_joint_range=(69.0, 82.0))
+
+    with pytest.raises(UnreachableTargetError, match="do not open wide enough"):
+        await _pick(
+            backend,
+            PAD, direction=0.0, handling=_handling(resource_length=117.0), gripper_at=PlateSide.ROW_A
+        )
+
+    assert _verbs(backend) == []
+
+
+@pytest.mark.asyncio
+async def test_a_wider_grip_the_axis_holds_but_cannot_open_past_is_refused_too():
+    """The grip position fits the axis, but the jaws could not open the full step over the labware."""
+    closed = RecordingArmBackend.closed_gripper_position
+    backend = RecordingArmBackend(has_rail=False, gripper_joint_range=(69.0, closed + 42.0 + 2.5))
+
+    with pytest.raises(UnreachableTargetError, match="do not open wide enough"):
+        await _pick(
+            backend,
+            PAD, direction=0.0, handling=_handling(jaw_opening=14.0, resource_length=117.0), gripper_at=PlateSide.ROW_A
+        )
+
+    assert _verbs(backend) == []
+
+
+@pytest.mark.asyncio
+async def test_a_grip_at_the_calibrated_position_still_opens_as_far_as_the_axis_allows():
+    backend = RecordingArmBackend(has_rail=False, gripper_joint_range=(69.0, 82.0))
+
+    await _pick(backend, PAD, direction=0.0, handling=_handling(jaw_opening=14.0))
+
+    jaws = [c[1] for c in backend.calls if c[0] == "move_gripper_joint_position"]
+    assert jaws[0] == (82.0, "open")
+
+
+@pytest.mark.asyncio
+async def test_a_grip_narrower_than_the_jaws_close_is_refused_before_anything_moves():
+    """A labware whose length is less than its width is held closer than the calibrated grip by a row side."""
+    closed = RecordingArmBackend.closed_gripper_position
+    backend = RecordingArmBackend(has_rail=False, gripper_joint_range=(closed - 5.0, closed + 30.0))
+
+    with pytest.raises(UnreachableTargetError, match="do not close far enough"):
+        await _pick(backend, PAD, direction=0.0, handling=_handling(resource_length=65.0), gripper_at=PlateSide.ROW_A)
+
+    assert _verbs(backend) == []
+
+
+@pytest.mark.asyncio
+async def test_a_narrower_grip_the_axis_reaches_closes_that_much_below_the_calibrated_position():
+    closed = RecordingArmBackend.closed_gripper_position
+    backend = RecordingArmBackend(has_rail=False, gripper_joint_range=(closed - 20.0, closed + 30.0))
+
+    await _pick(backend, PAD, direction=0.0, handling=_handling(jaw_opening=14.0, resource_length=65.0), gripper_at=PlateSide.ROW_A)
+
+    jaws = [c[1] for c in backend.calls if c[0] == "move_gripper_joint_position"]
+    assert jaws[0] == (closed - 10.0 + 14.0, "open")
+    assert jaws[1] == (closed - 10.0, "close")
+
+
+TRAVEL = 70.0
+SHELF = Coordinate(300.0, 0.0, 50.0)
+HELD = RecordingArmBackend.closed_gripper_position + RecordingArmBackend.HELD_LABWARE_UNITS
+
+
+def _vertical() -> MoveParameters:
+    return _handling(jaw_opening=14.0)
+
+
+def _horizontal() -> MoveParameters:
+    return _handling(access_type="horizontal", clearance=40.0, z_above=10.0, jaw_opening=14.0)
+
+
+def _arm(backend: RecordingArmBackend) -> ArmPickPlace:
+    return ArmPickPlace(backend, travel_gripper_position=TRAVEL)
+
+
+def _holding_a_plate(
+    gripper_joint_range: tuple[float | None, float | None] = (None, None),
+) -> RecordingArmBackend:
+    return RecordingArmBackend(
+        has_rail=False,
+        initial_joints=[0.0, 170.0, 0.0, 150.0, 0.0, HELD],
+        gripper_joint_range=gripper_joint_range,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_vertical_pick_opens_reaches_in_grips_and_rises_holding_the_grip_width():
+    backend = RecordingArmBackend(has_rail=False)
+    arm = _arm(backend)
+
+    await arm.pick(PAD, 0.0, _vertical(), arm.plan_for(_vertical(), PlateSide.COLUMN_1))
+
+    assert _commands(backend) == [
+        ("move", (200.0, 100.0, 64.35)),
+        ("jaws", 89.5),
+        ("move", (200.0, 100.0, 40.0)),
+        ("grip", 75.5),
+        ("move", (200.0, 100.0, 70.0)),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_vertical_pick_that_caught_nothing_backs_out_then_goes_to_the_travel_width():
+    backend = RecordingArmBackend(has_rail=False, grip_catches_nothing=True)
+    arm = _arm(backend)
+
+    with pytest.raises(EmptyGripError):
+        await arm.pick(PAD, 0.0, _vertical(), arm.plan_for(_vertical(), PlateSide.COLUMN_1))
+
+    assert _commands(backend) == [
+        ("move", (200.0, 100.0, 64.35)),
+        ("jaws", 89.5),
+        ("move", (200.0, 100.0, 40.0)),
+        ("grip", 75.5),
+        ("move", (200.0, 100.0, 64.35)),
+        ("grip", TRAVEL),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_vertical_place_lets_go_backs_out_then_goes_to_the_travel_width():
+    backend = _holding_a_plate()
+
+    await _arm(backend).place(PAD, 0.0, _vertical())
+
+    assert _commands(backend) == [
+        ("move", (200.0, 100.0, 70.0)),
+        ("move", (200.0, 100.0, 40.0)),
+        ("jaws", HELD + 14.0),
+        ("move", (200.0, 100.0, 64.35)),
+        ("jaws", TRAVEL),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_shelf_pick_opens_comes_in_level_grips_and_withdraws_holding_the_grip_width():
+    backend = RecordingArmBackend(has_rail=False)
+    arm = _arm(backend)
+
+    await arm.pick(SHELF, 0.0, _horizontal(), arm.plan_for(_horizontal(), PlateSide.COLUMN_1))
+
+    assert _commands(backend) == [
+        ("move", (260.0, 0.0, 60.0)),
+        ("jaws", 89.5),
+        ("move", (260.0, 0.0, 50.0)),
+        ("move", (300.0, 0.0, 50.0)),
+        ("grip", 75.5),
+        ("move", (300.0, 0.0, 60.0)),
+        ("move", (260.0, 0.0, 60.0)),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_shelf_pick_that_caught_nothing_withdraws_then_goes_to_the_travel_width():
+    backend = RecordingArmBackend(has_rail=False, grip_catches_nothing=True)
+    arm = _arm(backend)
+
+    with pytest.raises(EmptyGripError):
+        await arm.pick(SHELF, 0.0, _horizontal(), arm.plan_for(_horizontal(), PlateSide.COLUMN_1))
+
+    assert _commands(backend) == [
+        ("move", (260.0, 0.0, 60.0)),
+        ("jaws", 89.5),
+        ("move", (260.0, 0.0, 50.0)),
+        ("move", (300.0, 0.0, 50.0)),
+        ("grip", 75.5),
+        ("move", (300.0, 0.0, 60.0)),
+        ("move", (260.0, 0.0, 60.0)),
+        ("grip", TRAVEL),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_shelf_place_lets_go_withdraws_then_goes_to_the_travel_width():
+    backend = _holding_a_plate()
+
+    await _arm(backend).place(SHELF, 0.0, _horizontal())
+
+    assert _commands(backend) == [
+        ("move", (260.0, 0.0, 60.0)),
+        ("move", (260.0, 0.0, 50.0)),
+        ("move", (300.0, 0.0, 50.0)),
+        ("jaws", HELD + 14.0),
+        ("move", (300.0, 0.0, 60.0)),
+        ("move", (260.0, 0.0, 60.0)),
+        ("jaws", TRAVEL),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gripper_at", [PlateSide.COLUMN_1, PlateSide.ROW_A])
+async def test_after_a_place_the_jaws_end_at_the_travel_width_whichever_side_was_gripped(gripper_at: PlateSide):
+    backend = RecordingArmBackend(has_rail=False)
+    arm = _arm(backend)
+    handling = _handling(resource_width=85.0, resource_length=127.0, jaw_opening=14.0)
+
+    await arm.pick(PAD, 0.0, handling, arm.plan_for(handling, gripper_at))
+    await arm.place(PAD, 0.0, handling)
+
+    assert _commands(backend)[-1] == ("jaws", TRAVEL)
+
+
+@pytest.mark.asyncio
+async def test_an_arm_with_no_travel_position_set_travels_at_its_closed_position():
+    backend = _holding_a_plate()
+
+    await ArmPickPlace(backend).place(PAD, 0.0, _vertical())
+
+    assert _commands(backend)[-1] == ("jaws", RecordingArmBackend.closed_gripper_position)
+
+
+@pytest.mark.asyncio
+async def test_a_travel_position_off_the_gripper_axis_is_refused_before_anything_moves():
+    backend = _holding_a_plate(gripper_joint_range=(72.0, 120.0))
+
+    with pytest.raises(UnreachableTargetError, match="travel_gripper_position"):
+        await _arm(backend).place(PAD, 0.0, _vertical())
+
+    assert _commands(backend) == []
+
+
+@pytest.mark.asyncio
+async def test_a_grip_read_as_empty_closes_to_the_travel_width_with_the_force_limit_on():
+    """A row-side grip stands wider than the travel width, and a grip read as empty can still hold a labware."""
+    backend = RecordingArmBackend(has_rail=False, grip_catches_nothing=True)
+    arm = _arm(backend)
+    handling = _handling(jaw_opening=14.0, resource_width=85.0, resource_length=127.0)
+
+    with pytest.raises(EmptyGripError):
+        await arm.pick(PAD, 0.0, handling, arm.plan_for(handling, PlateSide.ROW_A))
+
+    jaws = [c[1] for c in backend.calls if c[0] == "move_gripper_joint_position"]
+    assert jaws[-1] == (TRAVEL, "close")

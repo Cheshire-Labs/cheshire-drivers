@@ -18,12 +18,14 @@ from pydantic import ValidationError
 from pylabrobot.brooks.precise_flex import Axis, PreciseFlex
 
 from cheshire_drivers.move_parameters import (
+    NoJawWidthForThisGrip,
     SEED_MOVE_PARAMETERS,
     MoveParameterPatch,
     MoveParameters,
 )
 from cheshire_drivers.plr import PLRTransporterBackendWrapper, convert_joint_to_plr_dict
 from cheshire_drivers.plr.arm_pick_place import EmptyGripError, UnreachableTargetError
+from cheshire_drivers.plate_side import PlateSide
 from cheshire_drivers.plr.transporter import PreciseFlexTransporterDriver
 from cheshire_drivers.teachpoints import Teachpoint, JointCoordinates, CartesianCoordinates
 from cheshire_drivers.transporter_models import (
@@ -204,7 +206,7 @@ async def test_a_pick_reaches_the_taught_point_the_way_the_move_says():
         orientation="right",
         access_type="vertical",
     )
-    await wrapper.pick_at_coords(PickAtCoordsRequest(teachpoint=tp, gateway_path=[], handling=SEED_MOVE_PARAMETERS))
+    await wrapper.pick_at_coords(PickAtCoordsRequest(teachpoint=tp, handling=SEED_MOVE_PARAMETERS))
 
     # A vertical site: over the labware standing there, straight down onto the taught
     # point, then up by enough to be out of the nest.
@@ -411,7 +413,7 @@ async def test_the_approach_comes_from_the_resolved_move_not_the_teachpoint():
 
 @pytest.mark.asyncio
 async def test_a_labware_gripped_higher_than_the_taught_one_lifts_the_grip_point():
-    """Every teachpoint here was taught on one plate. A taller labware is gripped
+    """Every teachpoint is taught on the teaching plate. A taller labware is gripped
     above that z, and the offset is what saves re-teaching the whole deck."""
     backend = RecordingArmBackend(has_rail=False, initial_joints=[0, 170, 0, 150, 0, 77])
     wrapper = PLRTransporterBackendWrapper(backend)
@@ -453,7 +455,7 @@ async def test_a_move_that_must_go_slowly_says_so_on_the_move_itself():
 @pytest.mark.asyncio
 async def test_a_place_lowers_to_the_same_offset_grip_height_the_pick_used():
     """A pick that lifted the grip point and a place that did not would set the plate
-    down at the height of whatever the position was taught with."""
+    down at the teaching plate's grip height."""
     backend = RecordingArmBackend(has_rail=False, initial_joints=[0, 170, 0, 150, 0, 77])
     wrapper = PLRTransporterBackendWrapper(backend)
 
@@ -554,3 +556,84 @@ async def test_a_labware_the_catalog_does_not_know_keeps_the_height_it_was_sent(
     ))
 
     assert backend.moves()[0].z == 50 + 61.0 + 10.0
+
+
+@pytest.mark.asyncio
+async def test_a_pick_through_a_teachpoint_at_a_row_side_grips_at_the_labwares_length():
+    backend = RecordingArmBackend(has_rail=False)
+    wrapper = PLRTransporterBackendWrapper(backend)
+    teachpoint = Teachpoint(
+        position_id="p",
+        coordinates=CartesianCoordinates(x=100, y=200, z=50, yaw=0, pitch=0, roll=0),
+        orientation="right",
+        access_type="vertical",
+        gripper_at=PlateSide.ROW_LAST,
+    )
+
+    await wrapper.pick_at_coords(PickAtCoordsRequest(
+        teachpoint=teachpoint,
+        handling=_handling(resource_width=85.0, resource_length=127.0, jaw_opening=14.0),
+    ))
+
+    jaws = [c[1] for c in backend.calls if c[0] == "move_gripper_joint_position"]
+    assert jaws[0] == (backend.closed_gripper_position + 42.0 + 14.0, "open")
+    assert jaws[1] == (backend.closed_gripper_position + 42.0, "close")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gripper_at", [PlateSide.ROW_A, PlateSide.ROW_LAST])
+async def test_a_pick_by_a_row_side_of_a_labware_with_no_length_sends_the_arm_nothing(gripper_at: PlateSide):
+    backend = RecordingArmBackend(has_rail=False)
+    wrapper = PLRTransporterBackendWrapper(backend)
+    teachpoint = Teachpoint(
+        position_id="p",
+        coordinates=CartesianCoordinates(x=100, y=200, z=50, yaw=0, pitch=0, roll=0),
+        orientation="right",
+        access_type="vertical",
+        gripper_at=gripper_at,
+    )
+
+    with pytest.raises(NoJawWidthForThisGrip):
+        await wrapper.pick_at_coords(PickAtCoordsRequest(
+            teachpoint=teachpoint,
+            way_in=[_cartesian_teachpoint("gateway")],
+            way_out=[_cartesian_teachpoint("gateway")],
+            handling=_handling(resource_length=None),
+        ))
+
+    assert backend.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_place_by_a_row_side_of_a_labware_with_no_length_lets_go_and_travels():
+    """A place needs no width: the jaws are already round the labware."""
+    backend = RecordingArmBackend(has_rail=False, initial_joints=[0, 170, 0, 150, 0, 78.5])
+    wrapper = PLRTransporterBackendWrapper(backend, travel_gripper_position=70.0)
+    teachpoint = Teachpoint(
+        position_id="p",
+        coordinates=CartesianCoordinates(x=100, y=200, z=50, yaw=0, pitch=0, roll=0),
+        orientation="right",
+        access_type="vertical",
+        gripper_at=PlateSide.ROW_A,
+    )
+
+    await wrapper.place_at_coords(PlaceAtCoordsRequest(teachpoint=teachpoint, handling=_handling(jaw_opening=14.0)))
+
+    jaws = [c[1] for c in backend.calls if c[0] == "move_gripper_joint_position"]
+    assert jaws == [(92.5, "open"), (70.0, "open")]
+
+
+@pytest.mark.asyncio
+async def test_a_place_with_a_travel_position_off_the_gripper_axis_sends_the_arm_nothing():
+    backend = RecordingArmBackend(has_rail=False, gripper_joint_range=(72.0, 120.0))
+    wrapper = PLRTransporterBackendWrapper(backend, travel_gripper_position=130.0)
+
+    with pytest.raises(UnreachableTargetError, match="travel_gripper_position"):
+        await wrapper.place_at_coords(PlaceAtCoordsRequest(
+            teachpoint=_cartesian_teachpoint("p"),
+            way_in=[_cartesian_teachpoint("gateway")],
+            way_out=[_cartesian_teachpoint("gateway")],
+            handling=_handling(),
+        ))
+
+    assert backend.calls == []

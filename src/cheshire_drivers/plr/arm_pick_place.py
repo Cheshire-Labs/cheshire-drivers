@@ -20,7 +20,9 @@ from typing import Awaitable, Callable, Dict, Protocol
 from pylabrobot.brooks.precise_flex import Axis, ElbowOrientation, WorkEnvelope
 from pylabrobot.resources import Coordinate
 
+from cheshire_drivers.jaw_plan import JawPlan, jaw_plan, travel_position
 from cheshire_drivers.move_parameters import MoveParameters, out_of_the_nest, over_the_labware
+from cheshire_drivers.plate_side import PlateSide
 
 
 class ArmMotion(Protocol):
@@ -132,50 +134,76 @@ class ArmPickPlace:
     builds this, and adding one means carrying the rail through both.
     """
 
-    def __init__(self, backend: ArmMotion) -> None:
+    def __init__(self, backend: ArmMotion, travel_gripper_position: float | None = None) -> None:
         self._arm = backend
+        self._travel_gripper_position = travel_gripper_position
+
+    def travel_position(self) -> float:
+        """Where this arm's jaws go when it holds nothing. UnreachableTargetError if that is off the gripper axis."""
+        travel = travel_position(self._arm.closed_gripper_position, self._travel_gripper_position)
+        self._refuse_a_travel_position_off_the_axis(travel)
+        return travel
+
+    def plan_for(self, handling: MoveParameters, gripper_at: PlateSide) -> JawPlan:
+        """This arm's jaw plan for a grip with the gripper at ``gripper_at``.
+
+        Raises:
+            NoJawWidthForThisGrip: a grip by a row side on a labware with no `resource_length`.
+            UnreachableTargetError: the jaws cannot reach this grip, or the travel position is off the gripper axis.
+        """
+        jaws = jaw_plan(self._arm.closed_gripper_position, self.travel_position(), handling, gripper_at)
+        self._refuse_a_grip_the_jaws_cannot_make(jaws)
+        return jaws
 
     async def pick(
         self,
         location: Coordinate,
         direction: float,
         handling: MoveParameters,
+        jaws: JawPlan,
         orientation: ElbowOrientation | None = None,
         envelope: WorkEnvelope | None = None,
         finger_speed_pct: float = 50.0,
         grasp_force: float = 10.0,
         on_grip: GripListener | None = None,
     ) -> None:
-        """Open, reach in, close on the labware, and lift it clear of what held it.
+        """Go to the site, open over it, reach in, close on the labware, and lift it clear of what held it.
+
+        The arm carries the labware with the jaws at `jaws.grip`.
 
         `finger_speed_pct` and `grasp_force` go out verbatim as the controller's
         GraspData, which the vendor documents as feeding its own PickPlate. This
-        sequence does not use PickPlate, and the close commands the calibrated grip
-        position either way, so neither changes where the fingers stop.
+        sequence does not use PickPlate, and the close commands `jaws.grip` either
+        way, so neither changes where the fingers stop.
 
         Raises:
-            UnreachableTargetError: if the target or the retreat leaves the envelope.
+            UnreachableTargetError: if the target or the retreat leaves the envelope, the jaws cannot
+                reach this grip, or the travel position is off the gripper axis.
             EmptyGripError: if the jaws close without the labware holding them apart.
-                The arm is backed out of the site first, so it is not left in the nest.
+                The arm is backed out of the site and the jaws go to `jaws.travel` first.
         """
         if envelope is not None:
             assert_reachable(envelope, location, highest_lift(handling))
+        self._refuse_a_grip_the_jaws_cannot_make(jaws)
+        self._refuse_a_travel_position_off_the_axis(jaws.travel)
         async with self._arm.at_speed(handling.speed):
             await self._arm.set_grasp_data(
-                plate_width=handling.resource_width,
+                plate_width=handling.resource_width + jaws.grip - self._arm.closed_gripper_position,
                 finger_speed_pct=finger_speed_pct,
                 grasp_force=grasp_force,
             )
-            await self._open_to(self._arm.closed_gripper_position + handling.jaw_opening)
             await self._reach_in(
-                location, direction, handling, orientation, over_the_labware(handling)
+                location, direction, handling, orientation, over_the_labware(handling),
+                at_the_entry=lambda: self._open_to(jaws.open),
             )
             try:
-                await self._grip(handling.plate_present_margin)
+                await self._grip(jaws.grip, handling.plate_present_margin)
             except EmptyGripError:
                 await self._back_out(
                     location, direction, handling, orientation, over_the_labware(handling)
                 )
+                # A grip read as empty can still hold a labware, so a move that closes the jaws is force limited.
+                await self._arm.move_gripper_joint_position(jaws.travel, force_sensing=jaws.travel < jaws.grip)
                 raise
             if on_grip is not None:
                 await on_grip()
@@ -192,13 +220,14 @@ class ArmPickPlace:
         envelope: WorkEnvelope | None = None,
         on_grip: GripListener | None = None,
     ) -> None:
-        """Reach in with the labware, let go, and lift the fingers off it.
+        """Reach in with the labware, let go, lift the fingers off it, then move the jaws to the travel position.
 
-        Takes no grip width: the jaws are already around the labware, and the release
-        opens off wherever the labware is holding them.
+        Takes no jaw plan: the release opens off wherever the labware is holding the jaws.
+        The jaws go to the travel position only once the arm has backed out, clear of the labware.
         """
         if envelope is not None:
             assert_reachable(envelope, location, highest_lift(handling))
+        travel = self.travel_position()
         async with self._arm.at_speed(handling.speed):
             await self._reach_in(
                 location, direction, handling, orientation, out_of_the_nest(handling)
@@ -209,6 +238,7 @@ class ArmPickPlace:
             await self._back_out(
                 location, direction, handling, orientation, over_the_labware(handling)
             )
+            await self._arm.move_gripper_joint_position(travel, force_sensing=False)
 
     async def _move_to(
         self,
@@ -225,8 +255,12 @@ class ArmPickPlace:
         handling: MoveParameters,
         orientation: ElbowOrientation | None,
         entry_lift: float,
+        at_the_entry: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Travel from clear air onto the labware, by the route the site allows.
+
+        `at_the_entry` runs once the arm has reached the site's entry point and before it goes in.
+        A pick opens its jaws there, so the arm travels to the site with them at the travel position.
 
         A vertical site is entered from directly above, no lower than `entry_lift`:
         the arm cannot descend onto a labware from under the top of it, whatever the
@@ -239,10 +273,14 @@ class ArmPickPlace:
             await self._move_to(
                 lift(location, max(handling.clearance, entry_lift)), direction, orientation
             )
+            if at_the_entry is not None:
+                await at_the_entry()
             await self._move_to(location, direction, orientation)
             return
         standoff = back_off(location, direction, handling.clearance)
         await self._move_to(lift(standoff, handling.z_above), direction, orientation)
+        if at_the_entry is not None:
+            await at_the_entry()
         await self._move_to(standoff, direction, orientation)
         await self._move_to(location, direction, orientation)
 
@@ -277,14 +315,36 @@ class ArmPickPlace:
             back_off(raised, direction, handling.clearance), direction, orientation
         )
 
-    async def _grip(self, plate_present_margin: float) -> None:
-        """Close to the calibrated grip position and check something is in the jaws.
+    def _refuse_a_grip_the_jaws_cannot_make(self, jaws: JawPlan) -> None:
+        grip_wider_by = jaws.grip - self._arm.closed_gripper_position
+        # A grip at the calibrated position opens as far as the axis allows; one off it must fit the axis.
+        floor, ceiling = self._arm.gripper_joint_range
+        if grip_wider_by < 0 and floor is not None and jaws.grip < floor:
+            raise UnreachableTargetError(
+                f"this grip holds the labware with the jaws at {jaws.grip:.1f}, below the end of the gripper "
+                f"axis ({floor:.1f}). The jaws do not close far enough to hold it by that side."
+            )
+        if grip_wider_by > 0 and ceiling is not None and jaws.open > ceiling:
+            raise UnreachableTargetError(
+                f"this grip needs the jaws open to {jaws.open:.1f} to pass over the labware, past the end of "
+                f"the gripper axis ({ceiling:.1f}). The jaws do not open wide enough to hold it by that side."
+            )
+
+    def _refuse_a_travel_position_off_the_axis(self, travel: float) -> None:
+        floor, ceiling = self._arm.gripper_joint_range
+        if (floor is not None and travel < floor) or (ceiling is not None and travel > ceiling):
+            raise UnreachableTargetError(
+                f"the arm's travel_gripper_position is {travel:.1f}, outside the gripper axis "
+                f"({floor} to {ceiling}). Set travel_gripper_position in the arm's setup to a value on the axis."
+            )
+
+    async def _grip(self, closed: float, plate_present_margin: float) -> None:
+        """Close to the grip position ``closed`` and check something is in the jaws.
 
         The commanded position is where a held labware wants the fingers. Commanding
         tighter and letting the labware stop them holds a standing position error,
         which the controller reads as an overheating motor rather than as a grip.
         """
-        closed = self._arm.closed_gripper_position
         await self._arm.move_gripper_joint_position(closed, force_sensing=True)
         joints = await self._arm.request_joint_position()
         if joints[Axis.GRIPPER] < closed + plate_present_margin:

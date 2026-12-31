@@ -12,8 +12,6 @@ for it.
 
 import asyncio
 
-import pytest
-
 from cheshire_drivers import sims
 from cheshire_drivers.driver_introspection import (
     derive_capabilities,

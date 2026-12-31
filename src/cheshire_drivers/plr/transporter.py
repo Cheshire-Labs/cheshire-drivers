@@ -9,7 +9,7 @@ from cheshire_drivers.driver_introspection import VendorSurface
 from cheshire_drivers.plr.transporter_wrapper import PLRTransporterBackendWrapper
 from pylabrobot.brooks.precise_flex import PreciseFlex
 
-from cheshire_drivers.plr.pf400_arm import CLOSED_GRIPPER_POSITION, PF400_CROSSOVER, arm_setup
+from cheshire_drivers.plr.pf400_arm import CLOSED_GRIPPER_POSITION, PF400_CROSSOVER, PF400Crossover, arm_setup
 
 
 class PreciseFlexTransporterDriver(PLRTransporterBackendWrapper):
@@ -35,6 +35,10 @@ class PreciseFlexTransporterDriver(PLRTransporterBackendWrapper):
             command and nowhere else. The arm's real waits are its socket read and
             write budgets and its end-of-motion settle, and none of them is
             reachable from here, so there is no covering budget to set yet.
+        crossover: Where the elbow changes side. The setup's `crossover_height_mm`
+            and `crossover_turn_deg` place it.
+        travel_gripper_position: The gripper-axis value the jaws go to whenever the
+            arm holds nothing. None means `closed_gripper_position`.
     """
 
     # Names the class whose surface is forwarded, so the controller's own
@@ -55,6 +59,8 @@ class PreciseFlexTransporterDriver(PLRTransporterBackendWrapper):
         is_dual_gripper: bool = False,
         has_rail: bool = False,
         timeout: int = 20,
+        crossover: PF400Crossover = PF400_CROSSOVER,
+        travel_gripper_position: float | None = None,
     ) -> None:
         backend = PreciseFlex(
             host=host,
@@ -66,7 +72,7 @@ class PreciseFlexTransporterDriver(PLRTransporterBackendWrapper):
             has_rail=has_rail,
             timeout=timeout,
         )
-        super().__init__(backend, crossover=PF400_CROSSOVER)
+        super().__init__(backend, crossover=crossover, travel_gripper_position=travel_gripper_position)
 
 
 def precise_flex_from_setup(host: str, port: int, block: Mapping[str, JsonValue] | None) -> PreciseFlexTransporterDriver:
@@ -81,4 +87,6 @@ def precise_flex_from_setup(host: str, port: int, block: Mapping[str, JsonValue]
         is_dual_gripper=arm.is_dual_gripper,
         has_rail=arm.has_rail,
         timeout=arm.timeout,
+        crossover=arm.crossover(),
+        travel_gripper_position=arm.travel_position(),
     )

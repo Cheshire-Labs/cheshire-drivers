@@ -130,7 +130,7 @@ class RecordingArmBackend:
             ("move_gripper_joint_position", (position, "close" if force_sensing else "open"))
         )
         if force_sensing and not self.grip_catches_nothing:
-            position = self.closed_gripper_position + self.HELD_LABWARE_UNITS
+            position = position + self.HELD_LABWARE_UNITS
         self._joints[_JOINT_ORDER.index(Axis.GRIPPER)] = position
 
     async def set_grasp_data(

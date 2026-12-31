@@ -16,6 +16,12 @@ def test_a_flex_rack_the_robot_loads_by_name_has_its_tips_at_opentrons_rack_top(
     assert _racks()["flex_96_tiprack_200ul"].tip_top_z == 99.0
 
 
+def test_a_flex_racks_first_tip_is_centred_on_the_96_grid() -> None:
+    a1 = _racks()["flex_96_tiprack_200ul"].tip_spots[0]
+    centre = (a1.position_x + a1.size_x / 2, a1.position_y + a1.size_y / 2)
+    assert a1.identifier == "A1" and centre == pytest.approx((14.38, 74.24))
+
+
 def test_a_rack_the_robot_reads_from_plr_geometry_names_no_tip_top() -> None:
     hamilton = [e for name, e in _racks().items() if name.startswith("hamilton_")]
     assert hamilton and all(e.tip_top_z is None for e in hamilton)

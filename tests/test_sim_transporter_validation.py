@@ -327,61 +327,62 @@ class TestPlaceAtCoordsValidation:
         assert driver._gripper_payload() is None
 
 
-class TestGatewayPathWireShape:
-    """`PickAtCoordsRequest` / `PlaceAtCoordsRequest` carry an optional
-    `gateway_path: List[Teachpoint]` that the gateway resolves server-side and
-    inlines into the wire payload. The on-prem PLR wrapper traverses the
-    pre-resolved list instead of doing name lookups against a local store.
-    """
+class TestWayInAndWayOutWireShape:
+    """A pick or place request names the waypoints on its way in and on its way out, already resolved."""
 
-    def test_pick_at_coords_accepts_gateway_path_list(self) -> None:
-        target = _teachpoint("dest")
-        gw_a = _teachpoint("gw_a")
-        gw_b = _teachpoint("gw_b")
+    def test_a_pick_keeps_each_way_in_the_order_it_was_sent(self) -> None:
         request = PickAtCoordsRequest(
-            teachpoint=target, labware_type="Plate_96",
-            gateway_path=[gw_b, gw_a],
+            teachpoint=_teachpoint("dest"), labware_type="Plate_96",
+            way_in=[_teachpoint("gw_b"), _teachpoint("gw_a")],
+            way_out=[_teachpoint("out_a"), _teachpoint("out_b")],
             handling=SEED_MOVE_PARAMETERS,
         )
-        assert [wp.position_id for wp in request.gateway_path] == ["gw_b", "gw_a"]
+        assert [wp.position_id for wp in request.way_in] == ["gw_b", "gw_a"]
+        assert [wp.position_id for wp in request.way_out] == ["out_a", "out_b"]
 
-    def test_pick_at_coords_defaults_gateway_path_to_empty(self) -> None:
+    def test_a_pick_that_names_no_waypoints_has_none_either_way(self) -> None:
         request = PickAtCoordsRequest(teachpoint=_teachpoint("dest"), handling=SEED_MOVE_PARAMETERS)
-        assert request.gateway_path == []
+        assert request.way_in == []
+        assert request.way_out == []
 
-    def test_pick_at_coords_coerces_dict_gateway_path(self) -> None:
-        """Wire payloads carry teachpoint dicts; the validator materializes them."""
-        target_dict = _teachpoint("dest").to_dict()
-        gw_dict = _teachpoint("gw").to_dict()
-
+    def test_wire_dicts_become_teachpoints_on_both_ways(self) -> None:
         request = PickAtCoordsRequest.model_validate({
-            "teachpoint": target_dict,
+            "teachpoint": _teachpoint("dest").to_dict(),
             "labware_type": "Plate_96",
-            "gateway_path": [gw_dict],
+            "way_in": [_teachpoint("gw").to_dict()],
+            "way_out": [_teachpoint("out").to_dict()],
             "handling": SEED_MOVE_PARAMETERS.model_dump(),
         })
-        assert isinstance(request.teachpoint, Teachpoint)
-        assert request.teachpoint.position_id == "dest"
-        assert len(request.gateway_path) == 1
-        assert isinstance(request.gateway_path[0], Teachpoint)
-        assert request.gateway_path[0].position_id == "gw"
+        assert isinstance(request.way_in[0], Teachpoint) and request.way_in[0].position_id == "gw"
+        assert isinstance(request.way_out[0], Teachpoint) and request.way_out[0].position_id == "out"
 
-    def test_pick_at_coords_rejects_non_list_gateway_path(self) -> None:
+    @pytest.mark.parametrize("field", ["way_in", "way_out"])
+    def test_a_way_that_is_not_a_list_is_refused(self, field: str) -> None:
         from pydantic import ValidationError
         with pytest.raises(ValidationError):
             PickAtCoordsRequest.model_validate({
                 "teachpoint": _teachpoint("dest").to_dict(),
-                "gateway_path": "not-a-list",
+                field: "not-a-list",
+                "handling": SEED_MOVE_PARAMETERS.model_dump(),
             })
 
-    def test_place_at_coords_accepts_gateway_path_list(self) -> None:
+    def test_the_old_gateway_path_field_is_refused(self) -> None:
+        from pydantic import ValidationError
+        with pytest.raises(ValidationError):
+            PlaceAtCoordsRequest.model_validate({
+                "teachpoint": _teachpoint("dest").to_dict(),
+                "gateway_path": [],
+                "handling": SEED_MOVE_PARAMETERS.model_dump(),
+            })
+
+    def test_a_place_keeps_each_way(self) -> None:
         request = PlaceAtCoordsRequest(
-            teachpoint=_teachpoint("dest"),
-            labware_type="Plate_96",
-            gateway_path=[_teachpoint("gw")],
+            teachpoint=_teachpoint("dest"), labware_type="Plate_96",
+            way_in=[_teachpoint("gw")], way_out=[_teachpoint("out")],
             handling=SEED_MOVE_PARAMETERS,
         )
-        assert request.gateway_path[0].position_id == "gw"
+        assert request.way_in[0].position_id == "gw"
+        assert request.way_out[0].position_id == "out"
 
 
 class TestNonValidatingMethods:

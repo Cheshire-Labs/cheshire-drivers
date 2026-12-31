@@ -6,10 +6,14 @@ from typing import get_args
 import pytest
 from pydantic import ValidationError
 
+from cheshire_drivers.plate_side import PlateSide
 from cheshire_drivers.move_parameters import (
     MoveParameterField,
     MoveParameterPatch,
+    SEED_MOVE_PARAMETERS,
     MoveParameters,
+    NoJawWidthForThisGrip,
+    jaw_separation,
 )
 
 
@@ -20,6 +24,7 @@ def _params(**overrides: str | float | None) -> MoveParameters:
         z_above=0.0,
         grasp_offset=20.0,
         resource_width=75.0,
+        resource_length=117.0,
         resource_height=14.35,
         travel_margin=10.0,
         jaw_opening=14.0,
@@ -167,3 +172,33 @@ class TestMoveParameterPatchLayering:
         """A caller naming a field to clear is checked against this list, so a name
         missing from it is a field nobody can put back to inheriting."""
         assert set(get_args(MoveParameterField)) == set(MoveParameterPatch.model_fields)
+
+
+class TestJawSeparation:
+    def test_a_grip_by_a_column_side_holds_the_labware_across_its_width(self) -> None:
+        handling = _params(resource_width=85.0, resource_length=127.0)
+
+        assert jaw_separation(handling, PlateSide.COLUMN_1) == 85.0
+        assert jaw_separation(handling, PlateSide.COLUMN_LAST) == 85.0
+
+    def test_a_grip_by_a_row_side_holds_the_labware_across_its_length(self) -> None:
+        handling = _params(resource_width=85.0, resource_length=127.0)
+
+        assert jaw_separation(handling, PlateSide.ROW_A) == 127.0
+        assert jaw_separation(handling, PlateSide.ROW_LAST) == 127.0
+
+    @pytest.mark.parametrize("gripper_at", [PlateSide.ROW_A, PlateSide.ROW_LAST])
+    def test_a_grip_by_a_row_side_on_a_labware_with_no_length_is_refused(self, gripper_at: PlateSide) -> None:
+        handling = _params(resource_width=85.0, resource_length=None)
+
+        with pytest.raises(NoJawWidthForThisGrip, match="set resource_length in the labware's grip profile"):
+            jaw_separation(handling, gripper_at)
+
+    @pytest.mark.parametrize("gripper_at", [PlateSide.COLUMN_1, PlateSide.COLUMN_LAST])
+    def test_a_grip_by_a_column_side_needs_no_length(self, gripper_at: PlateSide) -> None:
+        handling = _params(resource_width=85.0, resource_length=None)
+
+        assert jaw_separation(handling, gripper_at) == 85.0
+
+    def test_the_seed_assumes_no_length(self) -> None:
+        assert SEED_MOVE_PARAMETERS.resource_length is None

@@ -1,6 +1,8 @@
 from __future__ import annotations
+import copy
 from typing import Any, ClassVar, Iterable, List, Dict, Literal, Optional, Protocol, runtime_checkable
 
+from cheshire_drivers.plate_side import DEFAULT_GRIPPER_AT, PlateSide
 from cheshire_drivers.liquid_handler_models import _StrictModel
 from cheshire_drivers.move_parameters import MoveParameterPatch
 
@@ -17,7 +19,7 @@ class ITeachpointStore(Protocol):
 
     The system layer (orca-core's `Transporter.pick`/`.place`) calls
     `await store.resolve(position_id)` to materialize a fully-flattened
-    `Teachpoint` plus walk any gateway chain before dispatching
+    `Teachpoint` plus ask the arm's path source for the waypoints before dispatching
     `pick_at_coords` / `place_at_coords` / `move_to_coords` to the
     driver. Drivers do NOT bind or read the store on the dispatch path;
     the wire payload IS the source of truth.
@@ -115,7 +117,7 @@ class AccessConfig(_StrictModel):
 
     For HORIZONTAL access (hotel-style carriers):
         - horizontal_clearance: Distance (mm) outside slot for approach/depart
-        - vertical_clearance: Distance (mm) to lift after horizontal retract
+        - vertical_clearance: Distance (mm) to lift inside the shelf before the horizontal retract
         - gripper_offset: Unused. A shelf is left by rising only what the station
           declares and then withdrawing level, because a full lift would meet the
           shelf above.
@@ -227,8 +229,9 @@ class Teachpoint:
         vertical_clearance: float = 20.0,
         horizontal_clearance: float = 100.0,
         gateway: str | None = None,
-        taught_with: str | None = None,
         by_labware: Dict[str, MoveParameterPatch] | None = None,
+        gripper_at: PlateSide = DEFAULT_GRIPPER_AT,
+        site: str | None = None,
     ) -> None:
         if access is not None and access_type is not None:
             raise ValueError(
@@ -239,8 +242,9 @@ class Teachpoint:
         self.coordinates = coordinates
         self.orientation = orientation
         self.gateway = gateway
-        self.taught_with = taught_with
         self.by_labware: Dict[str, MoveParameterPatch] = dict(by_labware or {})
+        self.gripper_at = gripper_at
+        self.site = site
 
         if access is not None:
             self.access_type = access.access_type
@@ -258,6 +262,12 @@ class Teachpoint:
         if self.is_cartesian() and self.orientation is None:
             raise ValueError(
                 f"Cartesian teachpoint '{self.position_id}' must specify orientation (left/right)"
+            )
+
+        if self.orientation is not None and self.orientation.lower() not in ("left", "right"):
+            raise ValueError(
+                f"Teachpoint '{self.position_id}': orientation is the elbow side and must be 'left' or 'right', "
+                f"not '{self.orientation}'"
             )
 
         if self.access_type is not None and not self.is_cartesian():
@@ -308,6 +318,20 @@ class Teachpoint:
         )
 
     @property
+    def reaches(self) -> str:
+        """The position this teachpoint reaches: its site, or its own name when it names none."""
+        return self.position_id if self.site is None else self.site
+
+    def at_its_site(self) -> Teachpoint:
+        """This teachpoint as a driver receives it, named for the position it reaches."""
+        if self.site is None:
+            return self
+        sent = copy.copy(self)
+        sent.position_id = self.site
+        sent.site = None
+        return sent
+
+    @property
     def access_config_name(self) -> str | None:
         """Name of the AccessConfig this teachpoint references, or None.
 
@@ -347,6 +371,8 @@ class Teachpoint:
             })
             if coords.rail != 0.0:
                 result["rail"] = coords.rail
+            if self.orientation is not None:
+                result["orientation"] = self.orientation
         elif self.is_cartesian():
             coords = self.coordinates
             assert isinstance(coords, CartesianCoordinates)
@@ -371,8 +397,7 @@ class Teachpoint:
         if self.gateway is not None:
             result["gateway"] = self.gateway
 
-        if self.taught_with is not None:
-            result["taught_with"] = self.taught_with
+        result["gripper_at"] = self.gripper_at.value
         if self.by_labware:
             result["by_labware"] = {
                 labware_type: patch.model_dump(exclude_none=True)
@@ -397,7 +422,7 @@ class Teachpoint:
                 wrist=float(data["wrist"]),
                 rail=float(data.get("rail", 0.0)),
             )
-            orientation = None
+            orientation = data.get("orientation")
         elif "x" in data:
             coordinates = CartesianCoordinates(
                 x=float(data["x"]),
@@ -421,7 +446,7 @@ class Teachpoint:
             vertical_clearance=float(data.get("vertical_clearance", 20.0)),
             horizontal_clearance=float(data.get("horizontal_clearance", 100.0)),
             gateway=data.get("gateway"),
-            taught_with=data.get("taught_with"),
+            gripper_at=PlateSide(data.get("gripper_at", DEFAULT_GRIPPER_AT.value)),
             by_labware={
                 labware_type: MoveParameterPatch.model_validate(patch)
                 for labware_type, patch in (data.get("by_labware") or {}).items()

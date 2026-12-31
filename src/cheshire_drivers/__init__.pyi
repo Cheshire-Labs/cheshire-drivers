@@ -87,6 +87,8 @@ from cheshire_drivers.null_plate_pad import NullPlatePadDriver as NullPlatePadDr
 from cheshire_drivers.pipetting import MixParams as MixParams
 from cheshire_drivers.pipetting import PipettingProfile as PipettingProfile
 
+from cheshire_drivers.plate_side import PlateOrientation as PlateOrientation
+from cheshire_drivers.plate_side import PlateSide as PlateSide
 from cheshire_drivers.plr.transporter_wrapper import PLRArmBackend as PLRArmBackend
 from cheshire_drivers.plr.transporter_wrapper import PLRTransporterBackendWrapper as PLRTransporterBackendWrapper
 from cheshire_drivers.plr.transporter_wrapper import convert_cartesian_to_plr_coord as convert_cartesian_to_plr_coord

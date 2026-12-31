@@ -1,5 +1,8 @@
 import pytest
+from pydantic import TypeAdapter
 
+from cheshire_drivers.move_parameters import AccessType
+from cheshire_drivers.plate_side import PlateSide
 from cheshire_drivers.teachpoints import (
     AccessConfig,
     CartesianCoordinates,
@@ -14,7 +17,7 @@ def _cartesian() -> CartesianCoordinates:
     return CartesianCoordinates(x=1.0, y=2.0, z=3.0, yaw=0.0, pitch=0.0, roll=0.0)
 
 
-def _access_cfg(name: str = "my_cfg", access_type: str = "vertical") -> AccessConfig:
+def _access_cfg(name: str = "my_cfg", access_type: AccessType = "vertical") -> AccessConfig:
     return AccessConfig(
         name=name,
         access_type=access_type,
@@ -147,3 +150,89 @@ class TestNullTeachpointStore:
     def test_list_sync_returns_empty(self) -> None:
         store = NullTeachpointStore()
         assert store.list_sync() == []
+
+
+class TestTeachpointGripperAtAndSite:
+    def test_a_teachpoint_with_no_gripper_at_stated_has_the_gripper_at_column_1(self) -> None:
+        tp = Teachpoint(position_id="pad_1", coordinates=_cartesian(), orientation="left")
+        assert tp.gripper_at is PlateSide.COLUMN_1
+
+    def test_a_teachpoint_reaches_its_own_name_when_it_names_no_site(self) -> None:
+        tp = Teachpoint(position_id="pad_1", coordinates=_cartesian(), orientation="left")
+        assert tp.reaches == "pad_1"
+        assert tp.at_its_site() is tp
+
+    def test_a_teachpoint_that_names_a_site_reaches_that_site(self) -> None:
+        tp = Teachpoint(
+            position_id="pad_1_landscape", coordinates=_cartesian(), orientation="left",
+            gripper_at=PlateSide.ROW_LAST, site="pad_1",
+        )
+        assert tp.reaches == "pad_1"
+
+    def test_the_teachpoint_a_driver_receives_is_named_for_the_site_it_reaches(self) -> None:
+        tp = Teachpoint(
+            position_id="pad_1_landscape", coordinates=_cartesian(), orientation="left",
+            access=_access_cfg(), gripper_at=PlateSide.ROW_LAST, site="pad_1",
+        )
+        sent = tp.at_its_site()
+        assert sent.position_id == "pad_1"
+        assert sent.site is None
+        assert sent.gripper_at is PlateSide.ROW_LAST
+        assert sent.coordinates == tp.coordinates
+        assert sent.access_config_name == "my_cfg"
+        assert tp.position_id == "pad_1_landscape"
+
+    def test_gripper_at_rides_the_driver_wire_and_site_stays_off_it(self) -> None:
+        tp = Teachpoint(
+            position_id="pad_1_landscape", coordinates=_cartesian(), orientation="left",
+            gripper_at=PlateSide.ROW_LAST, site="pad_1",
+        )
+        assert tp.to_dict()["gripper_at"] == "ROW_LAST"
+        assert Teachpoint.from_dict(tp.to_dict()).gripper_at is PlateSide.ROW_LAST
+        assert "site" not in tp.to_dict()
+
+    def test_a_teachpoint_on_the_wire_with_no_gripper_side_is_at_column_1(self) -> None:
+        sent = Teachpoint(position_id="pad_1", coordinates=_cartesian(), orientation="left").to_dict()
+        del sent["gripper_at"]
+        assert Teachpoint.from_dict(sent).gripper_at is PlateSide.COLUMN_1
+
+def _joint() -> JointCoordinates:
+    return JointCoordinates(rail=0.0, base=170.0, shoulder=-20.0, elbow=240.0, wrist=-225.0)
+
+
+class TestAJointSpaceTeachpointKeepsItsElbowSide:
+    def test_a_joint_space_teachpoint_round_trips_its_stated_elbow_side(self) -> None:
+        tp = Teachpoint(position_id="hotel_1", coordinates=_joint(), orientation="left")
+        assert tp.to_dict()["orientation"] == "left"
+        assert Teachpoint.from_dict(tp.to_dict()).orientation == "left"
+
+    def test_a_joint_space_teachpoint_that_states_no_elbow_side_round_trips_with_none(self) -> None:
+        tp = Teachpoint(position_id="hotel_1", coordinates=_joint())
+        assert "orientation" not in tp.to_dict()
+        assert Teachpoint.from_dict(tp.to_dict()).orientation is None
+
+    def test_a_joint_space_teachpoint_keeps_its_elbow_side_through_the_pydantic_schema(self) -> None:
+        adapter = TypeAdapter(Teachpoint)
+        stated = adapter.validate_python(
+            Teachpoint(position_id="hotel_1", coordinates=_joint(), orientation="right").to_dict()
+        )
+        unstated = adapter.validate_python(
+            Teachpoint(position_id="hotel_1", coordinates=_joint()).to_dict()
+        )
+        assert stated.orientation == "right"
+        assert adapter.dump_python(stated)["orientation"] == "right"
+        assert unstated.orientation is None
+        assert "orientation" not in adapter.dump_python(unstated)
+
+    def test_a_cartesian_teachpoint_still_must_state_its_elbow_side(self) -> None:
+        with pytest.raises(ValueError, match="must specify orientation"):
+            Teachpoint(position_id="pad_1", coordinates=_cartesian())
+
+
+@pytest.mark.parametrize("coordinates", [
+    JointCoordinates(base=1.0, shoulder=2.0, elbow=3.0, wrist=4.0),
+    CartesianCoordinates(x=1.0, y=2.0, z=3.0, yaw=0.0, pitch=90.0, roll=0.0),
+])
+def test_an_elbow_side_that_is_not_left_or_right_is_refused(coordinates: JointCoordinates | CartesianCoordinates) -> None:
+    with pytest.raises(ValueError, match="'left' or 'right'"):
+        Teachpoint(position_id="p", coordinates=coordinates, orientation="lfet")

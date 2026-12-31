@@ -531,6 +531,16 @@ class _SlotDeck(Protocol):
     def assign_child_at_slot(self, resource: PLRResource, slot: str | int) -> None: ...
 
 
+_STAGING_COLUMN = "4"
+_STAGING_FIXTURE_COLUMN = "3"
+
+
+def _staging_pad_blocked_by_trash(name: str, slots: Mapping[str, Optional[PLRResource]]) -> bool:
+    if not name.endswith(_STAGING_COLUMN):
+        return False
+    return isinstance(slots.get(name[:-1] + _STAGING_FIXTURE_COLUMN), PLRTrash)
+
+
 def _slot_deck_names(deck: PLRDeck) -> list[str] | None:
     """Addressable slot names of an Opentrons slot deck, or ``None`` for a Hamilton rail deck.
 
@@ -538,14 +548,26 @@ def _slot_deck_names(deck: PLRDeck) -> list[str] | None:
     positional Sequence (OT-2) -- and names surface as strings either way. The slot permanently
     holding the trash bin is not addressable and is dropped. The Flex staging pads (column 4) are
     deck sites like the rest: the arm hands off there and the gripper relays inward, and what sits
-    on them is reported like any other occupant.
+    on them is reported like any other occupant. A staging pad is part of the fixture in its row's
+    column 3 cutout, so a row whose column 3 holds the trash bin has no pad and it is dropped too.
     """
     if not isinstance(deck, _SlotDeck):
         return None
     slots = deck.slots
     if isinstance(slots, Mapping):
-        return [str(name) for name, occ in slots.items() if not isinstance(occ, PLRTrash)]
+        return [
+            str(name) for name, occ in slots.items()
+            if not isinstance(occ, PLRTrash) and not _staging_pad_blocked_by_trash(str(name), slots)
+        ]
     return [str(i + 1) for i, occ in enumerate(slots) if not isinstance(occ, PLRTrash)]
+
+
+def refuse_a_staging_pad_the_deck_does_not_have(deck: PLRDeck, slot_name: str) -> None:
+    if isinstance(deck, _SlotDeck) and isinstance(deck.slots, Mapping) and _staging_pad_blocked_by_trash(slot_name, deck.slots):
+        raise ValueError(
+            f"Slot {slot_name!r} is not on this deck: the trash bin takes column 3 of its row, "
+            f"and a row's staging pad is part of the fixture in that cutout."
+        )
 
 
 def _place_at_named_slot(deck: PLRDeck, resource: PLRResource, slot_name: str) -> bool:
@@ -555,6 +577,7 @@ def _place_at_named_slot(deck: PLRDeck, resource: PLRResource, slot_name: str) -
     """
     if not isinstance(deck, _SlotDeck):
         return False
+    refuse_a_staging_pad_the_deck_does_not_have(deck, slot_name)
     if isinstance(deck.slots, Mapping):
         deck.assign_child_at_slot(resource, slot_name)
     elif slot_name.isdigit():
@@ -657,6 +680,7 @@ def slot_key_from_site(site: str) -> Optional[str]:
 def _slot_holder(deck: PLRDeck, slot_key: str) -> PLRResourceHolder:
     """The slot's ``ResourceHolder`` as a gripper-move destination. Only the Flex has a gripper; an
     OT-2 slot move has no physical mechanism, so it is refused rather than silently mishandled."""
+    refuse_a_staging_pad_the_deck_does_not_have(deck, slot_key)
     if isinstance(deck, _GripperSlotDeck):
         return deck.get_slot_holder(slot_key)
     raise ValueError(
@@ -753,8 +777,9 @@ def create_catalog_resource(catalog_ref: str, name: str, definition: LabwareSeed
 
 
 def slot_names_for_deck_type(deck_type: str) -> list[str] | None:
-    """Placeable slot names of a slot-based deck (Opentrons Flex "A1".."D3" or OT-2 "1".."11"), or
-    ``None`` for a rail deck (Hamilton) or an unknown type. The trash slot is excluded.
+    """Placeable slot names of a slot-based deck (Opentrons Flex "A1".."D4" or OT-2 "1".."11"), or
+    ``None`` for a rail deck (Hamilton) or an unknown type. The trash slot is excluded, and so is the
+    staging pad of a Flex row whose column 3 holds the trash.
 
     Single-sourced from the PLR deck the factory builds, so ``deck_site_units`` and this driver's
     placement agree on the slot names without a hand-copied list.
