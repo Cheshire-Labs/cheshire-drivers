@@ -100,6 +100,8 @@ _EXPORTS: dict[str, str] = {
     "PipettingParameters": "cheshire_drivers.liquid_handler_models",
     "PipettingPatch": "cheshire_drivers.liquid_handler_models",
     "PipettingProfile": "cheshire_drivers.pipetting",
+    "PlateOrientation": "cheshire_drivers.plate_side",
+    "PlateSide": "cheshire_drivers.plate_side",
     "PlateWasherSimMixin": "cheshire_drivers.sims",
     "ProtocolRunnerSimMixin": "cheshire_drivers.sims",
     "RaiseFault": "cheshire_drivers.faults",

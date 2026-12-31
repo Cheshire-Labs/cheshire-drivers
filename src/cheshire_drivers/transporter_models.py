@@ -29,6 +29,7 @@ from typing_extensions import Self
 from cheshire_drivers.labware_models import LabwareIdentity
 from cheshire_drivers.liquid_handler_models import _StrictModel
 from cheshire_drivers.move_parameters import MoveParameterPatch, MoveParameters
+from cheshire_drivers.plate_side import DEFAULT_GRIPPER_AT, PlateSide
 from cheshire_drivers.teachpoints import (
     CartesianCoordinates,
     JointCoordinates,
@@ -84,14 +85,8 @@ class TeachpointModel(_StrictModel):
     rides on the wire so cloud-side bookkeeping can round-trip the name.
     """
 
-    taught_with: Optional[str] = None
-    """The labware type this position was taught with, if it was taught on one.
-
-    Grip height is measured against whatever sat in the nest when somebody
-    jogged the arm here. Moving a taller labware to the same position needs the
-    difference, and without knowing what it was taught on there is nothing to
-    take the difference from.
-    """
+    gripper_at: PlateSide = DEFAULT_GRIPPER_AT
+    """The plate side the gripper is at when a plate sits here the reference way."""
 
     by_labware: Optional[Dict[str, MoveParameterPatch]] = None
     """Per-labware-type overrides for this one position, as sparse patches.
@@ -159,6 +154,7 @@ class TeachpointModel(_StrictModel):
                 horizontal_clearance=horizontal_clearance,
                 orientation=tp.orientation,
                 gateway=tp.gateway,
+                gripper_at=tp.gripper_at,
                 access_config_name=tp.access_config_name,
             )
         if isinstance(tp.coordinates, JointCoordinates):
@@ -176,6 +172,7 @@ class TeachpointModel(_StrictModel):
                 horizontal_clearance=horizontal_clearance,
                 orientation=tp.orientation,
                 gateway=tp.gateway,
+                gripper_at=tp.gripper_at,
                 access_config_name=tp.access_config_name,
             )
         return cls(
@@ -187,6 +184,7 @@ class TeachpointModel(_StrictModel):
             horizontal_clearance=horizontal_clearance,
             orientation=tp.orientation,
             gateway=tp.gateway,
+            gripper_at=tp.gripper_at,
             access_config_name=tp.access_config_name,
         )
 
@@ -230,14 +228,14 @@ class _TeachpointCarryingRequest(_StrictModel):
 def _teachpoint_list_validator(v: object) -> List[Teachpoint]:
     """Field validator: coerce a list of teachpoints (or wire dicts) into Teachpoints.
 
-    Used by `PickAtCoordsRequest` / `PlaceAtCoordsRequest` to carry a
-    pre-resolved gateway path. Each item in the list is wire-validated and
+    Used by `PickAtCoordsRequest` / `PlaceAtCoordsRequest` to carry the
+    way in and the way out. Each item in the list is wire-validated and
     materialized to a `Teachpoint` via the same shape rules as the
     `teachpoint` field.
     """
     if not isinstance(v, list):
         raise ValueError(
-            f"gateway_path must be list[Teachpoint] or list[dict], got {type(v).__name__}"
+            f"a way in or out must be list[Teachpoint] or list[dict], got {type(v).__name__}"
         )
     return [_teachpoint_validator(item) for item in v]
 
@@ -246,14 +244,13 @@ def _teachpoint_list_validator(v: object) -> List[Teachpoint]:
 
 
 class PickAtCoordsRequest(_TeachpointCarryingRequest):
-    """Pick at a fully-flattened teachpoint, optionally traversing a gateway chain.
+    """Pick at a fully-flattened teachpoint, through the waypoints the sender names.
 
-    `gateway_path` is the ordered list of waypoints (outermost first, innermost
-    last) that the driver must visit before the final pick at `teachpoint`.
-    A hosted deployment resolves the chain server-side via `ITeachpointStore.resolve` so
-    orca-client never does a name lookup. After picking the driver retraces
-    the path in reverse to exit. An empty list (the default) means no gateway
-    traversal -- equivalent to the previous behaviour for direct pick targets.
+    `way_in` is the waypoints the driver visits before the pick at `teachpoint`,
+    outermost first. `way_out` is the waypoints it visits after the pick,
+    innermost first. The sender resolves both, so the driver never looks a
+    name up and never reverses a list. An empty list means no waypoints on
+    that leg.
 
     `expected_labware` carries the orca-core labware identity of the plate
     being picked. When present, orca-client's transporter sim cross-checks
@@ -263,7 +260,8 @@ class PickAtCoordsRequest(_TeachpointCarryingRequest):
     """
 
     labware_type: str = ""
-    gateway_path: List[Teachpoint] = []
+    way_in: List[Teachpoint] = []
+    way_out: List[Teachpoint] = []
     expected_labware: Optional[LabwareIdentity] = None
     handling: MoveParameters
     """Every scalar the arm needs for this one move, already resolved.
@@ -273,16 +271,16 @@ class PickAtCoordsRequest(_TeachpointCarryingRequest):
     a driver it is plain numbers, so no driver needs a labware catalog to
     work out how to hold something."""
 
-    @field_validator("gateway_path", mode="before")
+    @field_validator("way_in", "way_out", mode="before")
     @classmethod
-    def _coerce_gateway_path(cls, v: object) -> List[Teachpoint]:
+    def _coerce_waypoints(cls, v: object) -> List[Teachpoint]:
         return _teachpoint_list_validator(v)
 
 
 class PlaceAtCoordsRequest(_TeachpointCarryingRequest):
-    """Place at a fully-flattened teachpoint, optionally traversing a gateway chain.
+    """Place at a fully-flattened teachpoint, through the waypoints the sender names.
 
-    See `PickAtCoordsRequest` for `gateway_path` semantics.
+    See `PickAtCoordsRequest` for `way_in` and `way_out`.
 
     `expected_labware` carries the orca-core labware identity of the plate
     being placed. orca-client's transporter sim cross-checks that the
@@ -295,7 +293,8 @@ class PlaceAtCoordsRequest(_TeachpointCarryingRequest):
     """
 
     labware_type: str = ""
-    gateway_path: List[Teachpoint] = []
+    way_in: List[Teachpoint] = []
+    way_out: List[Teachpoint] = []
     expected_labware: Optional[LabwareIdentity] = None
     handling: MoveParameters
     """Every scalar the arm needs for this one move, already resolved.
@@ -305,9 +304,9 @@ class PlaceAtCoordsRequest(_TeachpointCarryingRequest):
     a driver it is plain numbers, so no driver needs a labware catalog to
     work out how to hold something."""
 
-    @field_validator("gateway_path", mode="before")
+    @field_validator("way_in", "way_out", mode="before")
     @classmethod
-    def _coerce_gateway_path(cls, v: object) -> List[Teachpoint]:
+    def _coerce_waypoints(cls, v: object) -> List[Teachpoint]:
         return _teachpoint_list_validator(v)
 
 

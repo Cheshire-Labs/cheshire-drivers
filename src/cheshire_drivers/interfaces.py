@@ -702,9 +702,9 @@ class ITransporterDriver(IHomeableDriver, ABC):
 
         The system layer (orca-core's `Transporter.pick`) resolves the
         destination Teachpoint via its bound teachpoint store (keyed on
-        `position_id`) and walks any gateway chain before dispatching here.
-        The driver receives a fully-resolved Teachpoint plus the optional
-        gateway path; no position_id lookup happens on the dispatch path.
+        `position_id`) and the way in and out before dispatching here.
+        The driver receives a fully-resolved Teachpoint plus both ways;
+        no position_id lookup happens on the dispatch path.
         """
         ...
 
@@ -715,7 +715,7 @@ class ITransporterDriver(IHomeableDriver, ABC):
         """Place plate at coordinates specified by teachpoint.
 
         Symmetric with `pick_at_coords`; receives a fully-resolved
-        Teachpoint and the optional pre-walked gateway path.
+        Teachpoint and its way in and way out.
         """
         ...
 

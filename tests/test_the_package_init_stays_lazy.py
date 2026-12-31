@@ -26,6 +26,7 @@ WIRE_MODULES = [
     "cheshire_drivers.gateway_protocol",
     "cheshire_drivers.liquid_handler_models",
     "cheshire_drivers.move_parameters",
+    "cheshire_drivers.jaw_plan",
     "cheshire_drivers.teachpoints",
     "cheshire_drivers.driver_errors",
 ]

@@ -18,15 +18,22 @@ def test_flex_and_ot2_decks_registered() -> None:
 
 
 def test_flex_slot_names_are_the_named_slots_minus_trash() -> None:
-    # 12 base slots minus the A3 trash, plus the 4 staging pads: the pads are
+    # 12 base slots minus the A3 trash, plus the staging pads: the pads are
     # the arm handoff lane, so routing must be able to address them as sites.
     slots = slot_names_for_deck_type("FlexDeck")
     assert slots is not None
-    assert len(slots) == 15
+    assert len(slots) == 14
     assert "C2" in slots
     assert "A3" not in slots
-    for staging in ("A4", "B4", "C4", "D4"):
+    for staging in ("B4", "C4", "D4"):
         assert staging in slots
+
+
+def test_a_flex_row_whose_column_3_holds_the_trash_has_no_staging_pad() -> None:
+    # The pad is part of the staging fixture in the column 3 cutout, which the trash bin takes.
+    slots = slot_names_for_deck_type("FlexDeck")
+    assert slots is not None
+    assert "A4" not in slots
 
 
 def test_ot2_slot_names_are_1_based_strings_minus_trash() -> None:
@@ -96,3 +103,27 @@ def test_place_resource_puts_labware_in_the_named_ot2_slot() -> None:
     )
 
     assert deck.slots[6] is plate
+
+
+def test_labware_cannot_be_placed_on_the_staging_pad_of_the_trash_row() -> None:
+    import pytest
+
+    wrapper = _wrapper_on_deck(FlexDeck())
+    plate = Resource(name="plate", size_x=127.0, size_y=85.0, size_z=14.0)
+
+    with pytest.raises(ValueError, match="'A4' is not on this deck"):
+        wrapper._place_resource(
+            plate,
+            DeckResourceConfig(name="plate", catalog_ref="ignored", parent_id="A4", site_index=0),
+        )
+
+
+def test_a_gripper_move_cannot_name_the_staging_pad_of_the_trash_row() -> None:
+    import pytest
+
+    wrapper = _wrapper_on_deck(FlexDeck())
+
+    with pytest.raises(ValueError, match="'A4' is not on this deck"):
+        wrapper._resolve_site("A4-slot")
+
+    assert wrapper._resolve_site("B4-slot") is not None

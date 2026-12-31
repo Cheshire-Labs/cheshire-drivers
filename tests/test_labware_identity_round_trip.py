@@ -50,7 +50,8 @@ def _wire_dict_pick(
     payload: dict[str, JsonValue] = {
         "teachpoint": teachpoint.to_dict(),
         "labware_type": labware_type,
-        "gateway_path": [],
+        "way_in": [],
+        "way_out": [],
         "handling": SEED_MOVE_PARAMETERS.model_dump(),
     }
     if expected_labware is not None:
@@ -132,7 +133,8 @@ class TestPickAtCoordsRequestExpectedLabware:
         wire = {
             "teachpoint": _teachpoint("pad_1").to_dict(),
             "labware_type": "sample_plate",
-            "gateway_path": [],
+            "way_in": [],
+            "way_out": [],
             "handling": SEED_MOVE_PARAMETERS.model_dump(),
         }
         wrapped = _wrap("pick_at_coords", wire)
@@ -144,7 +146,8 @@ class TestPickAtCoordsRequestExpectedLabware:
         wire = {
             "teachpoint": _teachpoint("pad_1").to_dict(),
             "labware_type": "sample_plate",
-            "gateway_path": [],
+            "way_in": [],
+            "way_out": [],
             "expected_labware": None,
             "rogue": "x",
         }
@@ -168,7 +171,8 @@ class TestPlaceAtCoordsRequestExpectedLabware:
         wire = {
             "teachpoint": _teachpoint("pad_2").to_dict(),
             "labware_type": "sample_plate",
-            "gateway_path": [],
+            "way_in": [],
+            "way_out": [],
             "handling": SEED_MOVE_PARAMETERS.model_dump(),
         }
         wrapped = _wrap("place_at_coords", wire)

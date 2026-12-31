@@ -1,6 +1,6 @@
 [project]
 name = "cheshire-drivers"
-version = "2.1.1"
+version = "3.0.0"
 description = "Shared driver layer for Cheshire Labs lab automation"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,7 +13,7 @@ dependencies = [
     # The consolidated fork trunk: upstream's tree plus our Opentrons capability stack and
     # the plain-class Brooks arm. The Flex and the PF400 both run off that driver; the legacy
     # backends behind the LH wrappers serve the OT-2, the STAR and the Chatterbox only.
-    "pylabrobot[serial,usb,ftdi,opentrons] @ git+https://github.com/Cheshire-Labs/pylabrobot.git@c674fa1e575332436160c4ff6592226611363da6",
+    "pylabrobot[serial,usb,ftdi,opentrons] @ git+https://github.com/Cheshire-Labs/pylabrobot.git@54396c0370263fce6f0c146678b051b2cf6219b2",
     "pydantic>=2.0",
     "typing-extensions>=4.5",
 ]

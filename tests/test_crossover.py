@@ -4,8 +4,8 @@ import pytest
 from pylabrobot.brooks.precise_flex import Axis
 
 from cheshire_drivers.plr import PLRTransporterBackendWrapper
-from cheshire_drivers.plr.transporter import PreciseFlexTransporterDriver
-from cheshire_drivers.plr.pf400_arm import LEFT_POSE, PF400_CROSSOVER, RIGHT_POSE, SAFE_POSE
+from cheshire_drivers.plr.transporter import PreciseFlexTransporterDriver, precise_flex_from_setup
+from cheshire_drivers.plr.pf400_arm import LEFT_POSE, PF400_CROSSOVER, RIGHT_POSE, SAFE_POSE, PF400Crossover, arm_setup
 from cheshire_drivers.teachpoints import CartesianCoordinates, JointCoordinates, Teachpoint
 from cheshire_drivers.transporter_models import MoveToCoordsRequest
 
@@ -40,6 +40,30 @@ class TestPF400CrossoverPoses:
             access_type="horizontal",
         )
         assert PF400_CROSSOVER.poses(_RIGHT_ELBOW, target) == (SAFE_POSE, LEFT_POSE)
+
+
+class TestACrossoverRaisedAndTurned:
+    """The set poses keep their shape: the setup raises them on the column and turns them about it."""
+
+    def test_its_poses_stand_at_the_height_and_are_turned_by_the_angle(self):
+        crossover = PF400Crossover(height_mm=400.0, turn_deg=30.0)
+
+        safe, left = crossover.poses(_RIGHT_ELBOW, _joint_target(220))
+
+        assert safe == SAFE_POSE.model_copy(update={"base": 400.0, "shoulder": 30.0})
+        assert left == LEFT_POSE.model_copy(update={"base": 400.0, "shoulder": 10.0})
+
+    def test_an_arm_setup_with_no_crossover_keeps_the_set_poses(self):
+        assert arm_setup({}).crossover().poses(_LEFT_ELBOW, _joint_target(120)) == (SAFE_POSE, RIGHT_POSE)
+
+    def test_an_arm_setup_names_its_crossover(self):
+        crossover = arm_setup({"crossover_height_mm": 300.0, "crossover_turn_deg": -45.0}).crossover()
+
+        assert crossover.poses(_LEFT_ELBOW, _joint_target(120))[1] == RIGHT_POSE.model_copy(update={"base": 300.0, "shoulder": -35.0})
+
+    def test_an_arm_setup_refuses_a_turn_past_half_a_turn(self):
+        with pytest.raises(ValueError, match="crossover_turn_deg"):
+            arm_setup({"crossover_turn_deg": 200.0})
 
 
 class TestTheWrapperCrossesOverOnlyWithACrossover:
@@ -99,3 +123,22 @@ async def test_the_preciseflex_driver_crosses_over_through_the_pf400_poses(monke
     await driver.move_to_coords(MoveToCoordsRequest(teachpoint=_joint_target(220)))
 
     assert [pose[Axis.ELBOW] for pose in moves] == [SAFE_POSE.elbow, LEFT_POSE.elbow, 220.0]
+
+
+@pytest.mark.asyncio
+async def test_a_preciseflex_built_from_its_setup_crosses_where_the_setup_says(monkeypatch: pytest.MonkeyPatch):
+    driver = precise_flex_from_setup("127.0.0.1", 10100, {"crossover_height_mm": 500.0, "crossover_turn_deg": 90.0})
+    moves: list[dict[int, float]] = []
+
+    async def request_joint_position() -> dict[int, float]:
+        return {Axis.BASE: 170.0, Axis.SHOULDER: 0.0, Axis.ELBOW: 135.0, Axis.WRIST: 0.0, Axis.GRIPPER: 75.0}
+
+    async def move_to_joint_position(pose: dict[int, float]) -> None:
+        moves.append(pose)
+
+    monkeypatch.setattr(driver._backend, "request_joint_position", request_joint_position)
+    monkeypatch.setattr(driver._backend, "move_to_joint_position", move_to_joint_position)
+
+    await driver.move_to_coords(MoveToCoordsRequest(teachpoint=_joint_target(220)))
+
+    assert [(pose[Axis.BASE], pose[Axis.SHOULDER]) for pose in moves[:2]] == [(500.0, 90.0), (500.0, 70.0)]

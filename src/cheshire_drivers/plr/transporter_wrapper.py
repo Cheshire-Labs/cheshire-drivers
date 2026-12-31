@@ -196,6 +196,8 @@ class PLRTransporterBackendWrapper(VendorSurfaceForwarding, ITransporterDriver):
 
     Handles teachpoint management, access pattern conversion and gateway traversal.
     An arm whose elbow changes side through set poses passes its `crossover`.
+    `travel_gripper_position` is where the jaws go whenever the arm holds nothing;
+    None means the arm's closed gripper position.
     """
 
     DEFAULT_JAW_OPENING = DEFAULT_JAW_OPENING_MM
@@ -204,6 +206,7 @@ class PLRTransporterBackendWrapper(VendorSurfaceForwarding, ITransporterDriver):
         self,
         backend: PLRArmBackend,
         crossover: IElbowCrossover | None = None,
+        travel_gripper_position: float | None = None,
     ) -> None:
         # The railed PreciseFlex moveJ/wherej wire order is unvalidated on this PLR.
         # Production wraps the backend directly, so reject a real railed one here.
@@ -215,7 +218,7 @@ class PLRTransporterBackendWrapper(VendorSurfaceForwarding, ITransporterDriver):
             )
         self._backend = backend
         self._crossover = crossover
-        self._pick_place = ArmPickPlace(_BackendArm(backend))
+        self._pick_place = ArmPickPlace(_BackendArm(backend), travel_gripper_position)
         self._is_initialized = False
         self._is_linked = False
 
@@ -418,14 +421,7 @@ class PLRTransporterBackendWrapper(VendorSurfaceForwarding, ITransporterDriver):
         return None
 
     async def _move_through_waypoint(self, waypoint: Teachpoint) -> None:
-        """Move the arm through a gateway waypoint that the caller resolved.
-
-        Used by `pick_at_coords` / `place_at_coords` to traverse the
-        gateway chain inlined into the wire payload. The waypoint is a
-        fully-flattened `Teachpoint`; no store lookup happens here. The
-        system layer (orca-core's `Transporter.pick`/`.place`) walks
-        the chain and supplies it via `request.gateway_path`.
-        """
+        """Move the arm through one waypoint of a request's way in or way out. No store lookup happens here."""
         await self._cross_over_if_needed(waypoint)
         if waypoint.is_joint_space():
             await self._move_to_joint_coords(waypoint)
@@ -439,16 +435,16 @@ class PLRTransporterBackendWrapper(VendorSurfaceForwarding, ITransporterDriver):
     async def pick_at_coords(self, request: PickAtCoordsRequest) -> None:
         """Pick plate at coordinates specified by teachpoint.
 
-        Traverses the pre-resolved `gateway_path` (outermost first), performs
-        the pick at `teachpoint`, then retraces the path in reverse. When
-        `gateway_path` is empty this is the direct-target pick (no gateway).
+        Goes through `way_in`, picks at `teachpoint`, then goes through `way_out`.
         """
         await self._pick_at_coords(request)
 
     async def _pick_at_coords(self, request: PickAtCoordsRequest) -> None:
         teachpoint = request.teachpoint
+        handling = request.handling
+        jaws = self._pick_place.plan_for(handling, teachpoint.gripper_at)
 
-        for waypoint in request.gateway_path:
+        for waypoint in request.way_in:
             await self._move_through_waypoint(waypoint)
 
         await self._cross_over_if_needed(teachpoint)
@@ -457,31 +453,31 @@ class PLRTransporterBackendWrapper(VendorSurfaceForwarding, ITransporterDriver):
         location, direction, elbow = convert_cartesian_to_plr_coord(
             teachpoint.coordinates, teachpoint.orientation
         )
-        handling = request.handling
         await self._pick_place.pick(
             grip_height(location, handling),
             direction,
             handling,
+            jaws,
             orientation=elbow,
             envelope=self._work_envelope(),
         )
 
-        for waypoint in reversed(request.gateway_path):
+        for waypoint in request.way_out:
             await self._move_through_waypoint(waypoint)
 
     async def place_at_coords(self, request: PlaceAtCoordsRequest) -> None:
         """Place plate at coordinates specified by teachpoint.
 
-        Traverses the pre-resolved `gateway_path` (outermost first), performs
-        the place at `teachpoint`, then retraces the path in reverse. When
-        `gateway_path` is empty this is the direct-target place (no gateway).
+        Goes through `way_in`, places at `teachpoint`, then goes through `way_out`.
         """
         await self._place_at_coords(request)
 
     async def _place_at_coords(self, request: PlaceAtCoordsRequest) -> None:
         teachpoint = request.teachpoint
+        # Refuses a travel position off the gripper axis before the arm goes through the way in.
+        self._pick_place.travel_position()
 
-        for waypoint in request.gateway_path:
+        for waypoint in request.way_in:
             await self._move_through_waypoint(waypoint)
 
         await self._cross_over_if_needed(teachpoint)
@@ -499,7 +495,7 @@ class PLRTransporterBackendWrapper(VendorSurfaceForwarding, ITransporterDriver):
             envelope=self._work_envelope(),
         )
 
-        for waypoint in reversed(request.gateway_path):
+        for waypoint in request.way_out:
             await self._move_through_waypoint(waypoint)
 
     async def move_to_coords(self, request: MoveToCoordsRequest) -> None:

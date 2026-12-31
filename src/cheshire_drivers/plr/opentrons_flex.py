@@ -132,6 +132,7 @@ from cheshire_drivers.plr_wrappers import (
     SimServerLifecycle,
     create_catalog_resource,
     empty_the_spots_a_head_carries,
+    refuse_a_staging_pad_the_deck_does_not_have,
     slot_key_from_site,
     start_deck_visualizer,
 )
@@ -952,6 +953,7 @@ async def _reparent_to_slot(flex: OpentronsFlex, resource: PLRResource, slot: st
     deck = flex.deck
     if deck.get_slot(resource) == slot:
         return
+    refuse_a_staging_pad_the_deck_does_not_have(deck, slot)
     occupant = deck.get_resource_at_slot(slot)
     if occupant is not None and occupant is not resource:
         with before_the_instrument_is_asked():
@@ -1625,6 +1627,7 @@ class FlexLiquidHandlerDriver(
                 f"in a deck slot (parent_id='C2'), never on a rail."
             )
         flex = self._require_deck("_place")
+        refuse_a_staging_pad_the_deck_does_not_have(flex.deck, config.parent_id)
         flex.deck.assign_child_at_slot(resource, config.parent_id)
 
     async def add_deck_labware(self, request: AddDeckLabwareRequest) -> None:
@@ -1849,10 +1852,12 @@ class FlexLiquidHandlerDriver(
         flex = self._require_deck("move_plate")
         gripper = self._require_gripper("move_plate")
         to_slot = _require_slot(request.to_position, "move_plate.to_position")
+        refuse_a_staging_pad_the_deck_does_not_have(flex.deck, to_slot)
         if request.plate is None:
             assert request.from_position is not None
             from_slot = _require_slot(request.from_position, "move_plate.from_position")
             stand_in = default_grip_labware(self._stand_in)
+            refuse_a_staging_pad_the_deck_does_not_have(flex.deck, from_slot)
             flex.deck.assign_child_at_slot(stand_in, from_slot)
             try:
                 async with self._tracking_gripper_move(None, request.to_position, request.from_position):

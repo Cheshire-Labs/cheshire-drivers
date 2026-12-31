@@ -44,14 +44,14 @@ _KNOWN_TIP_RACKS: frozenset[str] = frozenset({
 
 @pytest.fixture(scope="module")
 def seed_entries() -> list:
-    """Load once per module; 295 entries × Pydantic validation isn't cheap."""
+    """Load once per module; 303 entries × Pydantic validation isn't cheap."""
     return load_labware_seed()
 
 
 def test_seed_json_loads(seed_entries: list) -> None:
     """`load_labware_seed()` returns a non-empty list of validated entries."""
     assert isinstance(seed_entries, list)
-    assert len(seed_entries) >= 100  # baseline; current seed has 295
+    assert len(seed_entries) >= 100  # baseline; current seed has 303
     valid_kinds = (PlateSeedEntry, TipRackSeedEntry, TroughSeedEntry, TubeSeedEntry, CarrierSeedEntry)
     for entry in seed_entries:
         assert isinstance(entry, valid_kinds), (
@@ -138,8 +138,8 @@ def test_seed_plate_geometry_round_trips_to_plr(seed_entries: list) -> None:
 
 
 def test_seed_categories_and_counts(seed_entries: list) -> None:
-    """Sanity-check the category mix. Current seed: 99 plate / 88 tip_rack /
-    8 trough / 13 tube / 87 carrier. Drift triggers regen review.
+    """Sanity-check the category mix. Current seed: 100 plate / 92 tip_rack /
+    11 trough / 13 tube / 87 carrier. Drift triggers regen review.
     """
     by_cat: dict[str, int] = {}
     for e in seed_entries:
@@ -193,3 +193,19 @@ def test_get_carrier_site_identifiers_rejects_non_carrier_catalog_ref() -> None:
     plate_ref = "Cor_96_wellplate_360ul_Fb"
     with pytest.raises(KeyError, match="Unknown carrier catalog_ref"):
         get_carrier_site_identifiers(plate_ref)
+
+
+def test_no_labware_holds_less_than_a_microlitre(seed_entries: list) -> None:
+    """Capacities are in microlitres. A figure under 1 is a volume written in millilitres, and an overfill
+    check then refuses every dispense into that labware. Plates, troughs and tubes all carry max_volume."""
+    tiny: dict[str, float] = {}
+    for entry in seed_entries:
+        if isinstance(entry, PlateSeedEntry):
+            capacity = min(well.max_volume for well in entry.wells)
+        elif isinstance(entry, (TroughSeedEntry, TubeSeedEntry)):
+            capacity = entry.max_volume
+        else:
+            continue
+        if capacity < 1.0:
+            tiny[entry.labware_type] = capacity
+    assert tiny == {}
